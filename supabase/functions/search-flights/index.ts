@@ -25,6 +25,12 @@ const SERPAPI_TIMEOUT_MS = 15_000;
 const SKYSCANNER_TIMEOUT_MS = 28_000; // measured 20-23s in production — 15s was silently killing the engine
 const KIWI_TIMEOUT_MS = 15_000;
 
+// VIP autonomous agent (free-text → Claude + search_flights tool → real answer)
+const VIP_AGENT_MODEL = "claude-haiku-4-5-20251001";
+const VIP_AGENT_DEADLINE_MS = 22_000; // stay inside Edge CPU budget
+const VIP_AGENT_MAX_TURNS = 4;
+const VIP_AGENT_MAX_SEARCHES = 4; // hard cap on SerpApi calls per VIP request
+
 // =============================================================
 // SUMIT — payment link creation
 // =============================================================
@@ -159,14 +165,148 @@ async function sendTeaserWithPayment(sb: any, settings: any, request: any, tease
 // Anthropic Managed Agents — VIP analysis (with Messages API fallback)
 // =============================================================
 
+// ---- VIP autonomous agent: searches flights itself and answers ----------
+// Free-text request → Claude (with a real search_flights tool backed by
+// SerpApi/Google Flights) → a concrete Hebrew answer with actual flights.
+// This is the "Instinct model" on our own reliable engine.
+const VIP_SEARCH_TOOL = {
+  name: "search_flights",
+  description:
+    "חיפוש טיסות אמיתי דרך Google Flights. מקבל קודי IATA (3 אותיות) של שדות תעופה, תאריך יציאה (YYYY-MM-DD), ואופציונלית תאריך חזרה. מחזיר את הטיסות הזולות ביותר עם מחיר (USD), חברה, מספר עצירות ושעות. לטיסת הלוך-ושוב קרא פעם אחת לכל כיוון.",
+  input_schema: {
+    type: "object",
+    properties: {
+      from_iata: { type: "string", description: "IATA code of origin airport, e.g. TLV" },
+      to_iata: { type: "string", description: "IATA code of destination airport, e.g. ATH" },
+      date: { type: "string", description: "Departure date YYYY-MM-DD" },
+    },
+    required: ["from_iata", "to_iata", "date"],
+  },
+};
+
+async function runVipAgent(
+  settings: any,
+  request: any,
+  userPrompt: string
+): Promise<{ analysis: string; source: string; cheapest: number | null; error?: string }> {
+  if (!settings.claude_key || !settings.serpapi_key) {
+    return { analysis: "", source: "", cheapest: null, error: "agent: missing claude_key or serpapi_key" };
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const system =
+    `אתה "צייד טיסות" — עוזר AI ישראלי שמוצא טיסות זולות ללקוחות VIP. היום ${today}.\n` +
+    `אנחנו עוסקים אך ורק בטיסות (לא מלונות/רכב/חבילות).\n` +
+    `הלקוח כותב בקשה חופשית בעברית. תהליך העבודה שלך:\n` +
+    `1. הבן את הבקשה: מוצא, יעד, תאריכים, מספר נוסעים, העדפות. אם לא צוין מוצא — הנח תל אביב (TLV).\n` +
+    `2. המר שמות ערים לקודי IATA בעצמך (אתונה=ATH, לונדון=LHR, רומא=FCO, פריז=CDG, ניו יורק=JFK וכו').\n` +
+    `3. אם תאריך מעורפל ("סוף דצמבר", "בקיץ") — בחר תאריך קונקרטי סביר וציין שבחרת אותו.\n` +
+    `   חשוב: התאריך חייב להיות עתידי (אחרי ${today}). אם צוין חודש/תאריך בלי שנה והוא כבר עבר השנה — קח את אותו חודש בשנה הבאה. לעולם אל תחפש תאריך שכבר עבר.\n` +
+    `4. חובה לקרוא לכלי search_flights כדי לקבל מחירים אמיתיים לפני שאתה עונה. להלוך-ושוב — קריאה לכל כיוון.\n` +
+    `5. אם חסר מידע קריטי — הנח הנחה סבירה, בצע חיפוש, וציין בסוף מה הנחת וכדאי לאמת.\n` +
+    `6. אם חיפוש החזיר 0 תוצאות — ודא שהתאריך עתידי ושקוד היעד תקין (למשל השתמש ב-LON/LHR ללונדון), ונסה שוב לפני שאתה מוותר.\n\n` +
+    `בסיום החזר תשובה סופית בעברית בפורמט הזה בדיוק (ללא markdown, ללא כוכביות). התחל ישירות במילה "סיכום:" — בלי שום הקדמה, פתיח או טקסט לפניה:\n\n` +
+    `סיכום:\n[משפט אחד — מה מצאת]\n\n` +
+    `המלצות טיסה:\n1. חברה | מחיר $ | ישירה/עצירות | שעות המראה→נחיתה\n2. ...\n3. ...\n\n` +
+    `הערות:\n• [הנחות שהנחת, תאריכים שבחרת, מה כדאי לאמת]`;
+
+  const messages: any[] = [{ role: "user", content: userPrompt }];
+  const deadline = Date.now() + VIP_AGENT_DEADLINE_MS;
+  let cheapest: number | null = null;
+  let searches = 0;
+
+  try {
+    for (let turn = 0; turn < VIP_AGENT_MAX_TURNS; turn++) {
+      if (Date.now() > deadline) return { analysis: "", source: "", cheapest, error: "agent: deadline before idle" };
+
+      const resp = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": settings.claude_key,
+          "anthropic-version": "2023-06-01",
+        },
+        timeoutMs: 20_000,
+        body: JSON.stringify({
+          model: settings.vip_model || VIP_AGENT_MODEL,
+          max_tokens: 1500,
+          system,
+          tools: [VIP_SEARCH_TOOL],
+          messages,
+        }),
+      });
+      const data = await resp.json();
+      if (data.error) {
+        return { analysis: "", source: "", cheapest, error: `agent api: ${data.error.type || ""}: ${(data.error.message || "").slice(0, 200)}` };
+      }
+
+      messages.push({ role: "assistant", content: data.content });
+      const toolUses = (data.content || []).filter((b: any) => b.type === "tool_use");
+
+      if (toolUses.length === 0) {
+        const text = (data.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
+        if (text) return { analysis: text, source: "vip-agent", cheapest };
+        return { analysis: "", source: "", cheapest, error: "agent: empty final message" };
+      }
+
+      const results: any[] = [];
+      for (const tu of toolUses) {
+        const inp = tu.input || {};
+        let out: any;
+        if (searches >= VIP_AGENT_MAX_SEARCHES) {
+          out = { error: "search budget exceeded — answer with what you already have" };
+        } else if (!inp.from_iata || !inp.to_iata || !inp.date) {
+          out = { error: "missing from_iata / to_iata / date" };
+        } else {
+          searches++;
+          const legs = await searchSerpApi(
+            settings,
+            { adults: request.adults || 1, children: request.children || 0 },
+            String(inp.from_iata).toUpperCase(),
+            String(inp.to_iata).toUpperCase(),
+            inp.date
+          );
+          const flights = legs.slice(0, 6).map((f) => ({
+            price_usd: f.price_usd,
+            airline: f.airline,
+            stops: f.stops,
+            depart: f.departure_time,
+            arrive: f.arrival_time,
+            duration_min: f.duration_minutes,
+          }));
+          const top = flights[0]?.price_usd;
+          if (typeof top === "number" && (cheapest === null || top < cheapest)) cheapest = top;
+          out = { count: flights.length, flights };
+        }
+        results.push({ type: "tool_result", tool_use_id: tu.id, content: JSON.stringify(out) });
+      }
+      messages.push({ role: "user", content: results });
+    }
+    return { analysis: "", source: "", cheapest, error: "agent: max turns reached" };
+  } catch (e) {
+    logError("vip_agent", e);
+    return { analysis: "", source: "", cheapest, error: `agent: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
 async function runVipAnalysis(
   settings: any,
-  userPrompt: string
-): Promise<{ analysis: string; source: string; error?: string }> {
+  userPrompt: string,
+  request: any
+): Promise<{ analysis: string; source: string; cheapest?: number | null; error?: string }> {
   let lastError: string | undefined;
 
-  // ---- Try Managed Agents first ----
-  if (settings.claude_key && settings.managed_agent_id && settings.managed_env_id) {
+  // ---- Primary: autonomous agent that actually searches and answers ----
+  const agent = await runVipAgent(settings, request, userPrompt);
+  if (agent.analysis) return { analysis: agent.analysis, source: agent.source, cheapest: agent.cheapest };
+  lastError = agent.error;
+
+  // ---- Legacy Managed Agents path (opt-in only) ----
+  // The autonomous agent above replaced this as the primary. Running both on
+  // every failure risks blowing the Edge time budget (each can poll ~22s), so
+  // it's off unless explicitly enabled; the fast Messages-API call below is the
+  // default graceful fallback.
+  if (settings.vip_use_managed_fallback === "true" && settings.claude_key && settings.managed_agent_id && settings.managed_env_id) {
     try {
       const headers = {
         "Content-Type": "application/json",
@@ -1048,7 +1188,7 @@ async function handleVip(sb: any, settings: any, request: any): Promise<Response
     (request.email ? `\nאימייל: ${request.email}` : "") +
     `\n\nנתח לפי הפורמט המוגדר.`;
 
-  const { analysis, source, error: aiError } = await runVipAnalysis(settings, userPrompt);
+  const { analysis, source, cheapest, error: aiError } = await runVipAnalysis(settings, userPrompt, request);
 
   const taskMatch = analysis.match(/משימות לסוכן:\s*\n([\s\S]*?)(?:\n\n|מידע חסר|$)/);
   const aiTasks = taskMatch
@@ -1058,7 +1198,9 @@ async function handleVip(sb: any, settings: any, request: any): Promise<Response
   const vipTeaser =
     `👑 *בקשת VIP — הצעה מותאמת אישית*\n\n` +
     `📝 *הבקשה שלך:*\n${vipNotes}\n\n` +
-    `סוכן אישי בדק את הבקשה שלך ואישר אותה.\n` +
+    (cheapest
+      ? `✅ מצאנו עבורך טיסות מתאימות — החל מ-*$${cheapest}*.\n`
+      : `סוכן אישי בדק את הבקשה שלך ואישר אותה.\n`) +
     `לאחר התשלום נשלח לך את כל הפרטים והמלצות הטיסה המלאות.`;
 
   const vipFull = analysis
@@ -1067,6 +1209,7 @@ async function handleVip(sb: any, settings: any, request: any): Promise<Response
 
   await sb.from("requests").update({
     status: "found",
+    cheapest_found: cheapest ?? null,
     admin_notes: aiError ? `AI error: ${aiError}` : null,
     ai_response: {
       type: "vip",
@@ -1075,6 +1218,7 @@ async function handleVip(sb: any, settings: any, request: any): Promise<Response
       ai_source: source,
       ai_error: aiError || null,
       ai_tasks: aiTasks,
+      ai_cheapest_usd: cheapest ?? null,
       admin_summary: `👑 *בקשת VIP*\n\n${vipNotes}`,
       customer_teaser: vipTeaser,
       customer_full: vipFull,
@@ -1098,7 +1242,9 @@ async function handleVip(sb: any, settings: any, request: any): Promise<Response
     if (request.email) adminMsg += `📧 ${request.email}\n`;
     adminMsg += `\n📝 *הבקשה המקורית:*\n${vipNotes}\n`;
     if (analysis && source) {
-      adminMsg += `\n🤖 *ניתוח AI (${source}):*\n${analysis}\n`;
+      const srcLabel = source === "vip-agent" ? "סוכן אוטונומי — חיפוש אמיתי" : source;
+      if (cheapest) adminMsg += `\n💵 *מחיר זול שנמצא:* $${cheapest}\n`;
+      adminMsg += `\n🤖 *ניתוח AI (${srcLabel}):*\n${analysis}\n`;
     } else if (aiError) {
       adminMsg += `\n⚠️ *ניתוח AI נכשל:* ${aiError}\n` +
                   `(נדרש טיפול ידני — בדוק קרדיט / מפתח Anthropic)\n`;
