@@ -15,7 +15,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   SB_URL, SB_SERVICE, corsHeaders, jsonResponse,
-  normalizeIsraeliPhone, logInfo, logError,
+  logInfo, logError,
 } from "../_shared/utils.ts";
 import { runFlightAgent, ChatTurn } from "../_shared/flight-agent.ts";
 
@@ -46,7 +46,11 @@ serve(async (req) => {
     const text = String(body.text || body.message || "").trim();
     if (!fromRaw || !text) return jsonResponse({ error: "missing from/text" }, 400);
 
-    const phone = normalizeIsraeliPhone(fromRaw) || fromRaw;
+    // Key by the digits exactly as the caller (the "אות" webhook) sends them —
+    // Meta delivers E.164 digits (e.g. 9725XXXXXXXX). Keeping the raw digits means
+    // the dispatcher's own stickiness check (eq('phone', msg.from)) matches 1:1,
+    // with no normalization needing to agree on both sides.
+    const phone = fromRaw.replace(/[^0-9]/g, "") || fromRaw;
 
     // ---- Load (or start) the conversation ----
     let history: ChatTurn[] = [];
