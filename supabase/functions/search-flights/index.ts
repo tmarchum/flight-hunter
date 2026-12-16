@@ -9,7 +9,7 @@ import {
   corsHeaders, jsonResponse, htmlResponse,
   AIRPORT_NAMES, heCity, tripLabel,
   normalizeIsraeliPhone, toChatId,
-  fetchWithTimeout, fetchRetry, sendWhatsApp,
+  fetchWithTimeout, fetchRetry, sendWhatsApp, sendFlight,
   isValidIATA, isValidISODate, isFutureOrTodayDate, isValidEmail,
   logInfo, logError,
 } from "../_shared/utils.ts";
@@ -41,6 +41,7 @@ async function createPaymentLink(
   priceOverride?: number
 ): Promise<{ url: string; price: number; error?: string }> {
   const isVip = request.type === "vip";
+  const isAuto = request.type === "auto";
   const price = priceOverride ?? parseInt(
     isVip ? (settings.vip_price || "399") : (settings.service_price || "249")
   );
@@ -54,6 +55,8 @@ async function createPaymentLink(
       : `צייד טיסות - ${request.id.slice(0, 8)}`;
     const description = isVip
       ? `VIP — ${request.name}`
+      : isAuto
+      ? `צייד טיסות — ${request.name}`
       : `${request.from_iata} > ${request.to_iata}`;
 
     const resp = await fetchWithTimeout("https://api.sumit.co.il/billing/payments/beginredirect/", {
@@ -151,7 +154,18 @@ async function sendTeaserWithPayment(sb: any, settings: any, request: any, tease
   }
   msg += `\n_צייד טיסות ✈️_`;
 
-  const sendRes = await sendWhatsApp(settings, request.whatsapp, msg);
+  // Preferred: Meta "offer" template (needs a pay link). Falls back to Green
+  // free-text automatically if Meta fails or when there is no payment link.
+  let sendRes: { ok: boolean; error?: string };
+  if (paymentUrl) {
+    sendRes = await sendFlight(
+      settings, request.whatsapp, "offer",
+      { name: request.name, summary: request.notes || "הבקשה שלך", price: `₪${price}`, payUrl: paymentUrl },
+      msg,
+    );
+  } else {
+    sendRes = await sendWhatsApp(settings, request.whatsapp, msg);
+  }
   if (!sendRes.ok) logError("teaser.send", sendRes.error, { request_id: request.id });
 
   await sb.from("requests").update({
@@ -1179,11 +1193,26 @@ async function handleExplore(sb: any, settings: any, request: any): Promise<Resp
 // VIP flow
 // =============================================================
 
-async function handleVip(sb: any, settings: any, request: any): Promise<Response> {
+async function handleVip(sb: any, settings: any, request: any, opts: { auto?: boolean } = {}): Promise<Response> {
+  const auto = !!opts.auto;                         // auto = smart agent, no human; vip = personal (Tomer)
+  const kind = auto ? "auto" : "vip";
   const vipNotes = request.notes || "(ללא פרטים)";
   const vipPrice = settings.vip_price || "399";
+  const svcPrice = settings.service_price || "249";
+
+  // AUTO: immediate "received, searching" ack before the (synchronous) search.
+  if (auto) {
+    const recvMsg =
+      `שלום ${request.name} 👋\n\n` +
+      `✅ *הבקשה התקבלה!*\n\n` +
+      `הסוכן החכם שלנו מחפש עכשיו את ההצעה הטובה ביותר עבורך — נעדכן אותך כאן בתוך רגע.\n\n` +
+      `💰 עלות השירות: ₪${svcPrice} — רק אם נמצאה הצעה מתאימה\n\n_צייד טיסות ✈️_`;
+    await sendFlight(settings, request.whatsapp, "received",
+      { name: request.name, summary: vipNotes }, recvMsg);
+  }
+
   const userPrompt =
-    `בקשת לקוח VIP:\n"${vipNotes}"\n\n` +
+    `בקשת לקוח:\n"${vipNotes}"\n\n` +
     `פרטי הלקוח:\nשם: ${request.name}\nטלפון: ${request.whatsapp}` +
     (request.email ? `\nאימייל: ${request.email}` : "") +
     `\n\nנתח לפי הפורמט המוגדר.`;
@@ -1195,44 +1224,86 @@ async function handleVip(sb: any, settings: any, request: any): Promise<Response
     ? taskMatch[1].split("\n").filter((l) => l.trim().match(/^\d+\./)).map((l) => l.trim())
     : [];
 
-  const vipTeaser =
-    `👑 *בקשת VIP — הצעה מותאמת אישית*\n\n` +
+  const teaser =
+    (auto ? `🔎 *הצעה שמצאנו עבורך*\n\n` : `👑 *בקשת VIP — הצעה מותאמת אישית*\n\n`) +
     `📝 *הבקשה שלך:*\n${vipNotes}\n\n` +
     (cheapest
       ? `✅ מצאנו עבורך טיסות מתאימות — החל מ-*$${cheapest}*.\n`
-      : `סוכן אישי בדק את הבקשה שלך ואישר אותה.\n`) +
+      : (auto ? `✅ מצאנו עבורך אפשרויות מתאימות.\n` : `סוכן אישי בדק את הבקשה שלך ואישר אותה.\n`)) +
     `לאחר התשלום נשלח לך את כל הפרטים והמלצות הטיסה המלאות.`;
 
-  const vipFull = analysis
-    ? `\n👑 *ניתוח מותאם אישית:*\n${analysis}\n`
+  const full = analysis
+    ? (auto ? `\n🔎 *הפרטים המלאים:*\n${analysis}\n` : `\n👑 *ניתוח מותאם אישית:*\n${analysis}\n`)
     : `\n⚠️ סוכן אישי ייצור איתך קשר עם הפרטים המלאים.\n`;
 
+  const aiResponse = {
+    type: kind,
+    raw_request: vipNotes,
+    ai_analysis: analysis,
+    ai_source: source,
+    ai_error: aiError || null,
+    ai_tasks: aiTasks,
+    ai_cheapest_usd: cheapest ?? null,
+    admin_summary: `${auto ? "🔎 *בקשה אוטומטית*" : "👑 *בקשת VIP*"}\n\n${vipNotes}`,
+    customer_teaser: teaser,
+    customer_full: full,
+    results: [],
+  };
+
+  // ===== AUTO path: no human. Charge only if something was found. =====
+  if (auto) {
+    if (!cheapest) {
+      await sb.from("requests").update({
+        status: "not_found",
+        cheapest_found: null,
+        admin_notes: aiError ? `AI error: ${aiError}` : null,
+        ai_response: aiResponse,
+      }).eq("id", request.id);
+      const noneMsg =
+        `שלום ${request.name} 👋\n\n` +
+        `לא מצאנו כרגע הצעה מתאימה לבקשה שלך — ולכן *אין חיוב*.\n` +
+        `אפשר לנסות שוב עם תאריכים גמישים יותר, או לבחור "טיפול אישי" ונטפל בזה ידנית.\n\n_צייד טיסות ✈️_`;
+      await sendFlight(settings, request.whatsapp, "notfound",
+        { name: request.name, summary: vipNotes }, noneMsg);
+      if (settings.admin_whatsapp) {
+        await sendWhatsApp(settings, settings.admin_whatsapp,
+          `🔎 *בקשה אוטומטית — ללא תוצאות (אין חיוב)*\n👤 ${request.name} (${request.whatsapp})\n📝 ${vipNotes}\n📋 ${request.id}\n_צייד טיסות ✈️_`);
+      }
+      return jsonResponse({ success: true, status: "not_found", type: "auto", ai_source: source });
+    }
+
+    await sb.from("requests").update({
+      status: "found",
+      cheapest_found: cheapest,
+      admin_notes: aiError ? `AI error: ${aiError}` : null,
+      ai_response: aiResponse,
+    }).eq("id", request.id);
+
+    // Teaser + payment link straight to the customer — no admin approval step.
+    await sendTeaserWithPayment(sb, settings, request, teaser);
+
+    if (settings.admin_whatsapp) {
+      await sendWhatsApp(settings, settings.admin_whatsapp,
+        `🔎 *בקשה אוטומטית — טיזר+תשלום נשלחו ללקוח*\n👤 ${request.name} (${request.whatsapp})\n💵 מ-$${cheapest}\n📋 ${request.id}\n_צייד טיסות ✈️_`);
+    }
+    return jsonResponse({ success: true, status: "awaiting_payment", type: "auto", ai_source: source });
+  }
+
+  // ===== PERSONAL (VIP) path: existing behavior — ack + admin approval link. =====
   await sb.from("requests").update({
     status: "found",
     cheapest_found: cheapest ?? null,
     admin_notes: aiError ? `AI error: ${aiError}` : null,
-    ai_response: {
-      type: "vip",
-      raw_request: vipNotes,
-      ai_analysis: analysis,
-      ai_source: source,
-      ai_error: aiError || null,
-      ai_tasks: aiTasks,
-      ai_cheapest_usd: cheapest ?? null,
-      admin_summary: `👑 *בקשת VIP*\n\n${vipNotes}`,
-      customer_teaser: vipTeaser,
-      customer_full: vipFull,
-      results: [],
-    },
+    ai_response: aiResponse,
   }).eq("id", request.id);
 
-  // Customer ack (immediate)
   const ackMsg =
     `שלום ${request.name} 👋\n\n` +
     `👑 *בקשת ה-VIP שלך התקבלה!*\n\n` +
     `סוכן אישי מנתח את הבקשה שלך כרגע ויחזור אליך בהקדם עם הצעה מותאמת אישית.\n\n` +
     `📋 מספר בקשה: ${request.id}\n_צייד טיסות ✈️_`;
-  await sendWhatsApp(settings, request.whatsapp, ackMsg);
+  await sendFlight(settings, request.whatsapp, "received",
+    { name: request.name, summary: vipNotes }, ackMsg);
 
   // Admin notification + approval link
   if (settings.admin_whatsapp) {
@@ -1321,8 +1392,9 @@ serve(async (req) => {
 
     // Validate
     const isVip = request.type === "vip";
+    const isAuto = request.type === "auto";
     const isExplore = request.type === "explore";
-    const validationErr = validateRequest(request, isVip);
+    const validationErr = validateRequest(request, isVip || isAuto);
     if (validationErr) {
       await sb.from("requests").update({
         status: "failed", admin_notes: `validation: ${validationErr}`,
@@ -1334,7 +1406,7 @@ serve(async (req) => {
 
     // Wrap remaining work so errors mark status=failed instead of leaving "searching" forever
     try {
-      if (isVip) return await handleVip(sb, settings, request);
+      if (isVip || isAuto) return await handleVip(sb, settings, request, { auto: isAuto });
       if (isExplore) return await handleExplore(sb, settings, request);
 
       // Immediate ack to customer (used to be sent client-side; moved here so

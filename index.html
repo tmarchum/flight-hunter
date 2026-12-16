@@ -1492,9 +1492,129 @@ const PaymentSuccess = ({go}) => {
   );
 };
 
+// ============ INTAKE FORM (minimal: orderer details + free text + auto/personal) ============
+// One dedicated form. "אוטומטי" => type='auto' (smart agent searches, teaser straight to
+// customer); "אישי" => type='vip' (Tomer handles personally). Both: free text in notes,
+// then teaser → charge → full via the existing requests/SUMIT/handle-payment machinery.
+// WhatsApp is only the comms medium (Meta/אות). Nothing publishes flight details pre-payment.
+const IntakeForm = ({go, price='249', vipPrice='299'}) => {
+  const [loading, setLoading] = useState(false);
+  const [done, setDone] = useState(false);
+  const [mode, setMode] = useState('auto'); // 'auto' | 'personal'
+  const [f, setF] = useState({name:'',whatsapp:'',email:'',request_text:''});
+  const u = (k,v) => setF(p=>({...p,[k]:v}));
+
+  useEffect(()=>{
+    const n=localStorage.getItem('fh_name')||'';
+    const p=localStorage.getItem('fh_phone')||'';
+    const e=localStorage.getItem('fh_email')||'';
+    if(n||p||e) setF(prev=>({...prev,name:n||prev.name,whatsapp:p||prev.whatsapp,email:e||prev.email}));
+  },[]);
+
+  const submit = async () => {
+    setLoading(true);
+    let phone = (f.whatsapp||'').replace(/[^0-9]/g,'');
+    if (phone.startsWith('972')) phone = '0' + phone.slice(3);
+    if (!phone.startsWith('0') && phone.length === 9) phone = '0' + phone;
+    localStorage.setItem('fh_name',f.name);
+    localStorage.setItem('fh_phone',phone);
+    localStorage.setItem('fh_email',f.email);
+    const isAuto = mode === 'auto';
+    const tag = isAuto ? 'AUTO' : 'VIP';
+    const {data,error} = await DB.insertRequest({
+      name:f.name, whatsapp:phone, email:f.email||null,
+      type: isAuto ? 'auto' : 'vip', status:'pending',
+      from_iata:tag, to_iata:tag,
+      depart_date: new Date().toISOString().slice(0,10),
+      is_one_way:false, adults:1, children:0,
+      notes: f.request_text,
+    });
+    if(!error && data) {
+      try { if(typeof fbq==='function') fbq('track','Lead'); } catch(e){}
+      try { if(typeof gtag==='function') gtag('event','generate_lead'); } catch(e){}
+      try {
+        await fetch(`${SB_URL}/functions/v1/search-flights`, {
+          method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${SB_KEY}`},
+          body: JSON.stringify({id:data.id})
+        });
+      } catch(e){}
+    }
+    setLoading(false);
+    setDone(true);
+  };
+
+  if (done) return (
+    <div style={{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',padding:16}}>
+      <div className="card fade-in" style={{maxWidth:460,padding:40,textAlign:'center'}}>
+        <div style={{fontSize:56,marginBottom:12}}>{mode==='auto'?'🔎':'👑'}</div>
+        <h1 style={{fontSize:24,fontWeight:900,marginBottom:10}}>הבקשה נקלטה!</h1>
+        <p style={{color:'#9ca3af',marginBottom:24}}>
+          {mode==='auto'
+            ? 'הסוכן החכם מתחיל לחפש עכשיו. ברגע שנמצא משהו טוב — תקבל הודעת WhatsApp עם מה שמצאנו.'
+            : 'תומר יבדוק את הבקשה באופן אישי ויחזור אליך ב-WhatsApp בהקדם.'}
+        </p>
+        <button className="btn btn-p" onClick={()=>go('home')}>חזור לדף הבית</button>
+      </div>
+    </div>
+  );
+
+  const ModeCard = ({id, emoji, title, sub, amount}) => (
+    <button type="button" onClick={()=>setMode(id)}
+      style={{textAlign:'right',padding:'14px 16px',borderRadius:14,cursor:'pointer',
+        border: mode===id?'2px solid #2563eb':'1px solid #2a3344',
+        background: mode===id?'linear-gradient(135deg,#2563eb18,#2563eb06)':'transparent',
+        display:'flex',alignItems:'center',gap:12,width:'100%'}}>
+      <div style={{fontSize:28}}>{emoji}</div>
+      <div style={{flex:1}}>
+        <div style={{fontWeight:800,fontSize:15}}>{title}</div>
+        <div style={{fontSize:12.5,color:'#9ca3af'}}>{sub}</div>
+      </div>
+      <div style={{fontWeight:900,fontSize:16,color:mode===id?'#60a5fa':'#9ca3af'}}>₪{amount}</div>
+    </button>
+  );
+
+  return (
+    <div style={{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',padding:16}}>
+      <div className="card fade-in" style={{maxWidth:520,width:'100%',padding:36}}>
+        <button onClick={()=>go('home')} style={{background:'none',border:'none',color:'#6b7280',cursor:'pointer',fontFamily:'Heebo',fontSize:14,marginBottom:16}}>→ חזור</button>
+        <div style={{textAlign:'center',marginBottom:20}}>
+          <div style={{fontSize:46,marginBottom:6}}>✈️</div>
+          <h1 style={{fontSize:25,fontWeight:900,margin:'0 0 6px'}}>מצאו לי טיסה</h1>
+          <p style={{color:'#9ca3af',fontSize:14,margin:0}}>פרטים קצרים + מה אתם מחפשים, והשאר עלינו. תשלום רק אם נמצאה הצעה — פרטים מלאים נשלחים אחרי התשלום.</p>
+        </div>
+
+        <div style={{display:'grid',gap:10,marginBottom:18}}>
+          <ModeCard id="auto" emoji="🔎" title="חיפוש אוטומטי" sub="הסוכן החכם מוצא עבורכם את ההצעה הטובה ביותר" amount={price}/>
+          <ModeCard id="personal" emoji="👑" title="טיפול אישי" sub="תומר מטפל בבקשה שלכם באופן אישי מההתחלה ועד הסוף" amount={vipPrice}/>
+        </div>
+
+        <div style={{marginBottom:14}}>
+          <span className="lbl">מה אתם מחפשים? *</span>
+          <textarea rows={5} placeholder="תארו את הבקשה בחופשיות. למשל: טיסה לאתונה לזוג, אמצע ינואר, 3–4 לילות, מעדיפים ישיר, תקציב עד $200 לאדם..." value={f.request_text} onChange={e=>u('request_text',e.target.value)} style={{resize:'vertical',minHeight:110}}/>
+        </div>
+
+        <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:10}}>
+          <div><span className="lbl">שם מלא *</span><input autoComplete="name" value={f.name} onChange={e=>u('name',e.target.value)} placeholder="ישראל ישראלי"/></div>
+          <div><span className="lbl">WhatsApp *</span><input autoComplete="tel" type="tel" value={f.whatsapp} onChange={e=>u('whatsapp',e.target.value)} placeholder="050-1234567"/></div>
+        </div>
+        <div style={{marginBottom:20}}>
+          <span className="lbl">אימייל (אופציונלי)</span>
+          <input autoComplete="email" type="email" value={f.email} onChange={e=>u('email',e.target.value)} placeholder="you@email.com"/>
+        </div>
+
+        <button className="btn" disabled={!f.name||!f.whatsapp||!f.request_text||loading} onClick={submit}
+          style={{width:'100%',padding:'14px',fontSize:16,background:'linear-gradient(135deg,#2563eb,#1d4ed8)',color:'#fff',border:'none',borderRadius:12,cursor:'pointer',opacity:(!f.name||!f.whatsapp||!f.request_text||loading)?0.5:1}}>
+          {loading ? '⏳ שולח...' : (mode==='auto' ? '🔎 שלחו לחיפוש' : '👑 שלחו לטיפול אישי')}
+        </button>
+        <p style={{textAlign:'center',fontSize:12,color:'#6b7280',marginTop:12}}>וואטסאפ משמש להתקשרות בלבד · תשלום מאובטח · פרטים מלאים רק לאחר תשלום</p>
+      </div>
+    </div>
+  );
+};
+
 const App = () => {
   const params = new URLSearchParams(window.location.search);
-  const initialPage = ['payment-success','admin'].includes(params.get('page')) ? params.get('page') : 'home';
+  const initialPage = ['payment-success','admin','intake'].includes(params.get('page')) ? params.get('page') : 'home';
   const [page, setPage] = useState(initialPage);
   const [globalSettings, setGlobalSettings] = useState({});
   useEffect(()=>{ DB.getPublicSettings().then(setGlobalSettings); },[]);
@@ -1502,6 +1622,7 @@ const App = () => {
   const vipPrice = globalSettings.vip_price || '299';
   const pages = {
     home: <Landing go={setPage} price={price} vipPrice={vipPrice}/>,
+    intake: <IntakeForm go={setPage} price={price} vipPrice={vipPrice}/>,
     beat: <FlightForm type="beat" go={setPage} price={price}/>,
     research: <FlightForm type="research" go={setPage} price={price}/>,
     vip: <VipForm go={setPage} vipPrice={vipPrice}/>,

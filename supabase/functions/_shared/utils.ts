@@ -188,6 +188,139 @@ export async function sendWhatsApp(
   }
 }
 
+// ---- Send WhatsApp via Meta Cloud API (INDEPENDENT channel) -----------------
+// Flight-hunter sends on its OWN Meta System-User token, calling Graph directly.
+// NO dependency on vaad1's `whatsapp` function. Shares only the Meta number asset
+// (אות, +972 55-941-1878, WABA 129478240252416). Sender name stays "אות"; every
+// body carries "צייד טיסות ✈️". See docs/step4-meta-comms-spec.md.
+
+/** Local Israeli phone → bare international digits for Graph ("to"), e.g. 97255XXXXXXX. */
+export function toIntlPhone(phone: string): string {
+  const local = normalizeIsraeliPhone(phone);
+  return local.startsWith("0") ? "972" + local.slice(1) : local;
+}
+
+type MetaSettings = {
+  meta_token?: string;
+  meta_phone_id?: string;
+  meta_waba_id?: string;
+  meta_api_version?: string;
+};
+
+/** True when the independent Meta channel is fully configured (token + phone id). */
+export function metaReady(settings: MetaSettings): boolean {
+  return !!(settings.meta_token && settings.meta_phone_id);
+}
+
+/** Low-level: POST one message to Graph with flight-hunter's own token. */
+export async function sendViaMeta(
+  settings: MetaSettings,
+  to: string,
+  payload: { template?: string; components?: unknown[]; text?: string }
+): Promise<{ ok: boolean; error?: string; id?: string }> {
+  if (!metaReady(settings)) return { ok: false, error: "meta not configured" };
+  const ver = (settings.meta_api_version || "v27.0").trim();
+  const url = `https://graph.facebook.com/${ver}/${settings.meta_phone_id}/messages`;
+  const body = payload.template
+    ? {
+        messaging_product: "whatsapp",
+        to: toIntlPhone(to),
+        type: "template",
+        template: {
+          name: payload.template,
+          language: { code: "he" },
+          ...(payload.components && (payload.components as unknown[]).length
+            ? { components: payload.components }
+            : {}),
+        },
+      }
+    : {
+        messaging_product: "whatsapp",
+        to: toIntlPhone(to),
+        type: "text",
+        text: { body: payload.text || "" },
+      };
+  try {
+    const r = await fetchWithTimeout(url, {
+      method: "POST",
+      timeoutMs: 12_000,
+      headers: {
+        Authorization: `Bearer ${settings.meta_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      return { ok: false, error: `meta ${r.status}: ${JSON.stringify(data?.error || data)}` };
+    }
+    return { ok: true, id: data?.messages?.[0]?.id };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+}
+
+const clip = (s: string, n: number) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
+const bodyParams = (...vals: string[]) => [
+  { type: "body", parameters: vals.map((v) => ({ type: "text", text: v || "-" })) },
+];
+
+export type FlightMsgKind = "received" | "offer" | "full" | "notfound";
+
+/** Map a funnel message to its approved Meta template + body components. */
+export function flightTemplate(
+  kind: FlightMsgKind,
+  v: { name?: string; summary?: string; price?: string; payUrl?: string; details?: string }
+): { template: string; components: unknown[] } {
+  const name = clip(v.name || "", 60);
+  switch (kind) {
+    case "received":
+      return { template: "flight_received", components: bodyParams(name, clip(v.summary || "", 250)) };
+    case "offer":
+      return {
+        template: "flight_offer",
+        components: bodyParams(name, clip(v.summary || "", 200), clip(v.price || "", 20), clip(v.payUrl || "", 300)),
+      };
+    case "full":
+      return { template: "flight_full", components: bodyParams(name, clip(v.details || "", 1000)) };
+    case "notfound":
+      return { template: "flight_notfound", components: bodyParams(name, clip(v.summary || "", 250)) };
+  }
+}
+
+/**
+ * Send a customer funnel message on the INDEPENDENT Meta channel when configured;
+ * otherwise fall back to the existing Green free-text (so current behaviour is
+ * untouched until the Meta token + approved templates are live).
+ */
+export async function sendFlight(
+  settings: MetaSettings & { green_instance?: string; green_token?: string },
+  phone: string,
+  kind: FlightMsgKind,
+  vars: { name?: string; summary?: string; price?: string; payUrl?: string; details?: string },
+  fallbackText: string
+): Promise<{ ok: boolean; error?: string; via: "meta" | "green"; metaError?: string }> {
+  // Preferred channel: the independent Meta Cloud template. If Meta is configured
+  // but the send fails (e.g. a template is still PENDING Meta approval, or a
+  // transient Graph error), fall back to the Green free-text so the customer
+  // still gets the message. Once templates are APPROVED the Meta path simply
+  // succeeds and Green is never touched — no code change needed to switch over.
+  if (metaReady(settings)) {
+    const { template, components } = flightTemplate(kind, vars);
+    const r = await sendViaMeta(settings, phone, { template, components });
+    if (r.ok) return { ok: true, via: "meta" };
+    const g = await sendWhatsApp(settings, phone, fallbackText);
+    return {
+      ok: g.ok,
+      error: g.ok ? undefined : `meta failed (${r.error}); green failed (${g.error})`,
+      via: "green",
+      metaError: r.error,
+    };
+  }
+  const r = await sendWhatsApp(settings, phone, fallbackText);
+  return { ok: r.ok, error: r.error, via: "green" };
+}
+
 // ---- Validation --------------------------------------------------------------
 
 export const isValidIATA = (s: string): boolean => /^[A-Z]{3}$/.test(s || "");

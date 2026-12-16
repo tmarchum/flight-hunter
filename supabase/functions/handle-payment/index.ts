@@ -7,7 +7,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   SB_URL, SB_PUBLISHABLE, SB_SERVICE,
   corsHeaders, jsonResponse,
-  heCity, tripLabel, sendWhatsApp,
+  heCity, tripLabel, sendWhatsApp, sendFlight, metaReady,
   fetchWithTimeout,
   logInfo, logError,
 } from "../_shared/utils.ts";
@@ -119,6 +119,7 @@ serve(async (req) => {
     const { data: settingsData } = await sb.rpc("get_settings_json");
     const settings = settingsData || {};
     const isVip = request.type === "vip";
+    const isAuto = request.type === "auto";
     const expectedPrice = parseInt(isVip ? (settings.vip_price || "399") : (settings.service_price || "249"));
     if (!amountPaid) amountPaid = expectedPrice;
 
@@ -187,8 +188,8 @@ serve(async (req) => {
       await sb.from("requests").update({ amount_paid: amountPaid }).eq("id", requestId);
     }
 
-    // ---- Send full details via WhatsApp ----
-    if (settings.green_instance && settings.green_token) {
+    // ---- Send full details via WhatsApp (Meta preferred, Green fallback) ----
+    if (metaReady(settings) || (settings.green_instance && settings.green_token)) {
       const aiResp = request.ai_response || {};
       const customerFull = aiResp.customer_full || "";
 
@@ -201,6 +202,10 @@ serve(async (req) => {
       } else if (request.type === "explore") {
         // Explore: customerFull already carries the full destination list + header
         msg += customerFull || `\n⚠️ לא נמצאו יעדים. צור קשר לקבלת עזרה.\n`;
+      } else if (isAuto) {
+        // Auto: free-text request, no structured route. customerFull carries the full answer.
+        msg += `הנה *הפרטים המלאים* שלך:\n`;
+        msg += customerFull || `\n⚠️ לא נמצאו פרטי טיסות. צור קשר לקבלת עזרה.\n`;
       } else {
         msg += `הנה *הפרטים המלאים* שלך:\n\n`;
         msg += `✈️ *${heCity(request.from_iata)} → ${heCity(request.to_iata)}*\n`;
@@ -219,7 +224,11 @@ serve(async (req) => {
       msg += `שאלות? פשוט שלח הודעה 😊\n\n📋 מספר בקשה: ${requestId}\n`;
       msg += `_צייד טיסות ✈️ — תודה שבחרת בנו!_`;
 
-      const sendRes = await sendWhatsApp(settings, request.whatsapp, msg);
+      const sendRes = await sendFlight(
+        settings, request.whatsapp, "full",
+        { name: request.name, details: customerFull || "הפרטים המלאים יישלחו אליך בנפרד בהקדם." },
+        msg,
+      );
       if (sendRes.ok) {
         await sb.from("requests").update({
           status: "sent",
@@ -236,6 +245,8 @@ serve(async (req) => {
           `👤 ${request.name} (${request.whatsapp})\n` +
           (isVip
             ? `👑 VIP — בקשה: ${(request.notes || "").slice(0, 100)}\n`
+            : isAuto
+            ? `🔎 אוטומטי — בקשה: ${(request.notes || "").slice(0, 100)}\n`
             : `✈️ ${heCity(request.from_iata)} → ${heCity(request.to_iata)}\n`) +
           `💰 ₪${amountPaid}\n📋 בקשה: ${requestId.slice(0, 8)}\n\n` +
           `${sendRes.ok ? "✅ פרטי הטיסות נשלחו ללקוח." : "⚠️ שליחת ההודעה ללקוח נכשלה — בדוק ידנית."}\n` +
