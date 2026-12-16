@@ -1529,16 +1529,20 @@ const IntakeForm = ({go, price='249', vipPrice='299'}) => {
       is_one_way:false, adults:1, children:0,
       notes: f.request_text,
     });
-    if(!error && data) {
-      try { if(typeof fbq==='function') fbq('track','Lead'); } catch(e){}
-      try { if(typeof gtag==='function') gtag('event','generate_lead'); } catch(e){}
-      try {
-        await fetch(`${SB_URL}/functions/v1/search-flights`, {
-          method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${SB_KEY}`},
-          body: JSON.stringify({id:data.id})
-        });
-      } catch(e){}
+    if(error || !data) {
+      setLoading(false);
+      alert('אירעה שגיאה בשליחת הבקשה. נסה שוב בעוד רגע.');
+      return;
     }
+    try { if(typeof fbq==='function') fbq('track','Lead'); } catch(e){}
+    try { if(typeof gtag==='function') gtag('event','generate_lead'); } catch(e){}
+    // Fire-and-forget: the smart search runs server-side (can take 30-60s) and
+    // delivers its updates by WhatsApp. Don't block the UI on it — the "received"
+    // ack is sent immediately server-side, so show the confirmation right away.
+    fetch(`${SB_URL}/functions/v1/search-flights`, {
+      method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${SB_KEY}`},
+      body: JSON.stringify({id:data.id})
+    }).catch(()=>{});
     setLoading(false);
     setDone(true);
   };
