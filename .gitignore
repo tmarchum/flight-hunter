@@ -1,3 +1,4 @@
 supabase-go.exe
 *.exe
 supabase/.temp/
+docs/

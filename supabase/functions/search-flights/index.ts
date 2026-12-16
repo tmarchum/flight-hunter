@@ -8,8 +8,8 @@ import {
   SB_URL, SB_PUBLISHABLE, SB_SERVICE,
   corsHeaders, jsonResponse, htmlResponse,
   AIRPORT_NAMES, heCity, tripLabel,
-  normalizeIsraeliPhone, toChatId,
-  fetchWithTimeout, fetchRetry, sendWhatsApp, sendFlight,
+  normalizeIsraeliPhone,
+  fetchWithTimeout, fetchRetry, sendEmail, sendNotice, sendFlight,
   isValidIATA, isValidISODate, isFutureOrTodayDate, isValidEmail,
   logInfo, logError,
 } from "../_shared/utils.ts";
@@ -119,7 +119,7 @@ async function sendTeaserWithPayment(sb: any, settings: any, request: any, tease
       `שלום ${request.name} 👋\n\n` +
       teaser + disclaimers +
       `\n🧪 *מצב טסט* — תשלום אוטומטי\n_צייד טיסות ✈️_`;
-    await sendWhatsApp(settings, request.whatsapp, msg);
+    await sendNotice(settings, request.email, "בקשת צייד טיסות — מצב טסט ✈️", msg);
 
     await sb.from("requests").update({
       status: "paid",
@@ -154,17 +154,17 @@ async function sendTeaserWithPayment(sb: any, settings: any, request: any, tease
   }
   msg += `\n_צייד טיסות ✈️_`;
 
-  // Preferred: Meta "offer" template (needs a pay link). Falls back to Green
-  // free-text automatically if Meta fails or when there is no payment link.
+  // Customer offer goes out on the active channel (email now, Meta "offer"
+  // template once approved). The offer needs a payment link; if it could not be
+  // built there is nothing to send — log it and let the admin follow up.
   let sendRes: { ok: boolean; error?: string };
   if (paymentUrl) {
     sendRes = await sendFlight(
-      settings, request.whatsapp, "offer",
+      settings, { phone: request.whatsapp, email: request.email }, "offer",
       { name: request.name, summary: request.notes || "הבקשה שלך", price: `₪${price}`, payUrl: paymentUrl },
-      msg,
     );
   } else {
-    sendRes = await sendWhatsApp(settings, request.whatsapp, msg);
+    sendRes = { ok: false, error: "no payment link — offer not sent" };
   }
   if (!sendRes.ok) logError("teaser.send", sendRes.error, { request_id: request.id });
 
@@ -878,7 +878,7 @@ async function handleSweep(sb: any, settings: any): Promise<Response> {
     !r.reminded_at || r.reminded_at < dayAgo
   );
 
-  if (toRemind.length > 0 && settings.admin_whatsapp) {
+  if (toRemind.length > 0 && settings.admin_email) {
     const siteUrl = settings.site_url || "https://tmarchum.github.io/flight-hunter";
     let msg = `⏰ *תזכורת: ${toRemind.length} בקשות מחכות לאישורך!*\n\n`;
     for (const r of toRemind) {
@@ -893,7 +893,7 @@ async function handleSweep(sb: any, settings: any): Promise<Response> {
     }
     msg += `\n📋 *לצפייה ואישור בדשבורד:*\n${siteUrl}/?page=admin\n`;
     msg += `\n_לקוחות מחכים — כל שעה שעוברת מורידה את הסיכוי לסגירה._\n_צייד טיסות ✈️_`;
-    const sendRes = await sendWhatsApp(settings, settings.admin_whatsapp, msg);
+    const sendRes = await sendNotice(settings, settings.admin_email, `⏰ ${toRemind.length} בקשות מחכות לאישור — צייד טיסות`, msg);
     if (sendRes.ok) {
       await sb.from("requests").update({ reminded_at: new Date().toISOString() })
         .in("id", toRemind.map((r: any) => r.id));
@@ -957,7 +957,7 @@ async function handleApprove(sb: any, url: URL): Promise<Response> {
   const { data: sData } = await sb.rpc("get_settings_json");
   const s = sData || {};
   const aiResp = r.ai_response || {};
-  if (s.green_instance && s.green_token) {
+  {
     const teaser = aiResp.customer_teaser || "מצאנו תוצאות מעולות!";
     await sendTeaserWithPayment(sb, s, r, teaser);
   }
@@ -965,7 +965,7 @@ async function handleApprove(sb: any, url: URL): Promise<Response> {
   return htmlResponse(
     `<html dir="rtl"><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0a0a0f;color:#f0f0f5">
       <h2>✅ הבקשה אושרה!</h2>
-      <p>ההצעה נשלחה ללקוח <b>${r.name}</b> ב-WhatsApp.</p>
+      <p>ההצעה נשלחה ללקוח <b>${r.name}</b>.</p>
       <p>בקשה: ${reqId.slice(0, 8)}</p>
     </body></html>`
   );
@@ -1078,7 +1078,7 @@ async function handleExplore(sb: any, settings: any, request: any): Promise<Resp
   const winStart = toMin(winFrom), winEnd = toMin(winTo);
 
   // Immediate ack
-  await sendWhatsApp(settings, request.whatsapp,
+  await sendNotice(settings, request.email, "בקשתך התקבלה — צייד טיסות ✈️",
     `שלום ${request.name} 👋\n\n✅ בקשת ה-"לאן שהכי זול" שלך התקבלה!\n\n` +
     `✈️ מ-${heCity(from)}\n📅 ${date}\n🕐 המראה ${winFrom}–${winTo}\n` +
     (budget ? `💰 תקציב: עד $${budget}\n` : "") +
@@ -1174,15 +1174,15 @@ async function handleExplore(sb: any, settings: any, request: any): Promise<Resp
   const adminApproval = settings.admin_approval === "true";
 
   if (status === "not_found") {
-    await sendWhatsApp(settings, request.whatsapp, customerTeaser);
-    if (settings.admin_whatsapp) await sendWhatsApp(settings, settings.admin_whatsapp,
+    await sendNotice(settings, request.email, "לא נמצאו יעדים מתאימים — צייד טיסות ✈️", customerTeaser);
+    if (settings.admin_email) await sendNotice(settings, settings.admin_email, "⚠️ Explore ללא תוצאות — צייד טיסות",
       `⚠️ *Explore ללא תוצאות*\n👤 ${request.name} (${request.whatsapp})\n\n${adminSummary}\n_צייד טיסות ✈️_`);
-  } else if (adminApproval && settings.admin_whatsapp) {
+  } else if (adminApproval && settings.admin_email) {
     const approveUrl = `${SB_URL}/functions/v1/search-flights?action=approve&request_id=${request.id.slice(0, 8)}`;
-    await sendWhatsApp(settings, settings.admin_whatsapp,
+    await sendNotice(settings, settings.admin_email, "🔔 בקשת Explore מחכה לאישור — צייד טיסות",
       `🔔 *בקשת Explore מחכה לאישורך!*\n👤 ${request.name} (${request.whatsapp})\n\n${adminSummary}\n\n` +
       `✅ *לאישור ושליחה ללקוח:*\n${approveUrl}\n\n_צייד טיסות ✈️_`);
-  } else if (settings.green_instance && settings.green_token) {
+  } else {
     await sendTeaserWithPayment(sb, settings, request, customerTeaser);
   }
 
@@ -1207,8 +1207,8 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
       `✅ *הבקשה התקבלה!*\n\n` +
       `הסוכן החכם שלנו מחפש עכשיו את ההצעה הטובה ביותר עבורך — נעדכן אותך כאן בתוך רגע.\n\n` +
       `💰 עלות השירות: ₪${svcPrice} — רק אם נמצאה הצעה מתאימה\n\n_צייד טיסות ✈️_`;
-    await sendFlight(settings, request.whatsapp, "received",
-      { name: request.name, summary: vipNotes }, recvMsg);
+    await sendFlight(settings, { phone: request.whatsapp, email: request.email }, "received",
+      { name: request.name, summary: vipNotes });
   }
 
   const userPrompt =
@@ -1263,10 +1263,10 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
         `שלום ${request.name} 👋\n\n` +
         `לא מצאנו כרגע הצעה מתאימה לבקשה שלך — ולכן *אין חיוב*.\n` +
         `אפשר לנסות שוב עם תאריכים גמישים יותר, או לבחור "טיפול אישי" ונטפל בזה ידנית.\n\n_צייד טיסות ✈️_`;
-      await sendFlight(settings, request.whatsapp, "notfound",
-        { name: request.name, summary: vipNotes }, noneMsg);
-      if (settings.admin_whatsapp) {
-        await sendWhatsApp(settings, settings.admin_whatsapp,
+      await sendFlight(settings, { phone: request.whatsapp, email: request.email }, "notfound",
+        { name: request.name, summary: vipNotes });
+      if (settings.admin_email) {
+        await sendNotice(settings, settings.admin_email, "🔎 בקשה אוטומטית — ללא תוצאות (אין חיוב)",
           `🔎 *בקשה אוטומטית — ללא תוצאות (אין חיוב)*\n👤 ${request.name} (${request.whatsapp})\n📝 ${vipNotes}\n📋 ${request.id}\n_צייד טיסות ✈️_`);
       }
       return jsonResponse({ success: true, status: "not_found", type: "auto", ai_source: source });
@@ -1282,8 +1282,8 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
     // Teaser + payment link straight to the customer — no admin approval step.
     await sendTeaserWithPayment(sb, settings, request, teaser);
 
-    if (settings.admin_whatsapp) {
-      await sendWhatsApp(settings, settings.admin_whatsapp,
+    if (settings.admin_email) {
+      await sendNotice(settings, settings.admin_email, "🔎 בקשה אוטומטית — הצעה נשלחה ללקוח",
         `🔎 *בקשה אוטומטית — טיזר+תשלום נשלחו ללקוח*\n👤 ${request.name} (${request.whatsapp})\n💵 מ-$${cheapest}\n📋 ${request.id}\n_צייד טיסות ✈️_`);
     }
     return jsonResponse({ success: true, status: "awaiting_payment", type: "auto", ai_source: source });
@@ -1302,11 +1302,11 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
     `👑 *בקשת ה-VIP שלך התקבלה!*\n\n` +
     `סוכן אישי מנתח את הבקשה שלך כרגע ויחזור אליך בהקדם עם הצעה מותאמת אישית.\n\n` +
     `📋 מספר בקשה: ${request.id}\n_צייד טיסות ✈️_`;
-  await sendFlight(settings, request.whatsapp, "received",
-    { name: request.name, summary: vipNotes }, ackMsg);
+  await sendFlight(settings, { phone: request.whatsapp, email: request.email }, "received",
+    { name: request.name, summary: vipNotes });
 
   // Admin notification + approval link
-  if (settings.admin_whatsapp) {
+  if (settings.admin_email) {
     const approveUrl = `${SB_URL}/functions/v1/search-flights?action=approve&request_id=${request.id.slice(0, 8)}`;
     let adminMsg = `👑 *בקשת VIP חדשה!*\n\n`;
     adminMsg += `👤 *לקוח:* ${request.name} (${request.whatsapp})\n`;
@@ -1322,7 +1322,7 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
     }
     adminMsg += `\n💰 מחיר VIP: ₪${vipPrice}\n📋 בקשה: ${request.id}\n\n`;
     adminMsg += `✅ *לאישור ושליחת קישור תשלום ללקוח:*\n${approveUrl}\n\n_צייד טיסות ✈️_`;
-    await sendWhatsApp(settings, settings.admin_whatsapp, adminMsg);
+    await sendNotice(settings, settings.admin_email, "👑 בקשת VIP חדשה — צייד טיסות", adminMsg);
   }
 
   return jsonResponse({ success: true, status: "found", type: "vip", ai_source: source });
@@ -1409,8 +1409,7 @@ serve(async (req) => {
       if (isVip || isAuto) return await handleVip(sb, settings, request, { auto: isAuto });
       if (isExplore) return await handleExplore(sb, settings, request);
 
-      // Immediate ack to customer (used to be sent client-side; moved here so
-      // the Green token stays server-side). VIP has its own ack in handleVip.
+      // Immediate ack to customer (sent server-side). VIP has its own ack in handleVip.
       {
         const isBeatAck = request.type === "beat";
         const price = settings.service_price || "249";
@@ -1420,9 +1419,9 @@ serve(async (req) => {
         ack += `📅 ${request.depart_date}${request.return_date ? " — " + request.return_date : ""}\n`;
         ack += `👥 ${request.adults} מבוגרים${request.children ? " + " + request.children + " ילדים" : ""}\n`;
         ack += isBeatAck ? `💰 המחיר שמצאת: $${request.customer_price_usd}\n` : `📊 סוג: דוח מחקר\n`;
-        ack += `\nהמערכת מחפשת עבורך כרגע בכל המקורות.\nנעדכן אותך ב-WhatsApp ברגע שנסיים! 🔍\n`;
+        ack += `\nהמערכת מחפשת עבורך כרגע בכל המקורות.\nנעדכן אותך ברגע שנסיים! 🔍\n`;
         ack += `💰 עלות השירות: ₪${price} — רק אם הצלחנו\n\n_צייד טיסות ✈️_`;
-        await sendWhatsApp(settings, request.whatsapp, ack);
+        await sendNotice(settings, request.email, "בקשתך התקבלה — צייד טיסות ✈️", ack);
       }
 
       // ---- Beat / Research search ----
@@ -1605,9 +1604,9 @@ serve(async (req) => {
       const approveUrl = `${SB_URL}/functions/v1/search-flights?action=approve&request_id=${requestId.slice(0, 8)}`;
 
       // Not-found: send tips to customer + admin notification
-      if (status === "not_found" && settings.green_instance && settings.green_token) {
-        await sendWhatsApp(settings, request.whatsapp, customerTeaser);
-        if (settings.admin_whatsapp) {
+      if (status === "not_found") {
+        await sendNotice(settings, request.email, "לא נמצאו טיסות מתאימות — צייד טיסות ✈️", customerTeaser);
+        if (settings.admin_email) {
           const adminMsg =
             `⚠️ *חיפוש ללא תוצאות*\n\n` +
             `👤 ${request.name} (${request.whatsapp})\n` +
@@ -1616,12 +1615,12 @@ serve(async (req) => {
             `📅 ${request.depart_date}${request.return_date ? " — " + request.return_date : ""}\n\n` +
             adminSummary +
             `\n\n_הלקוח קיבל הודעה עם טיפים לשיפור החיפוש._\n_צייד טיסות ✈️_`;
-          await sendWhatsApp(settings, settings.admin_whatsapp, adminMsg);
+          await sendNotice(settings, settings.admin_email, "⚠️ חיפוש ללא תוצאות — צייד טיסות", adminMsg);
         }
       }
 
       // Admin approval flow
-      if (adminApproval && status === "found" && settings.admin_whatsapp) {
+      if (adminApproval && status === "found" && settings.admin_email) {
         let adminMsg = `🔔 *בקשה חדשה מחכה לאישורך!*\n\n`;
         adminMsg += `👤 ${request.name} (${request.whatsapp})\n`;
         adminMsg += `✈️ ${heCity(request.from_iata)} → ${heCity(request.to_iata)}\n`;
@@ -1631,8 +1630,8 @@ serve(async (req) => {
         if (isBeat) adminMsg += `💰 המחיר של הלקוח: $${request.customer_price_usd}${request.customer_price_source ? " (" + request.customer_price_source + ")" : ""}\n`;
         adminMsg += `\n${adminSummary}`;
         adminMsg += `\n\n✅ *לאישור ושליחה ללקוח — לחץ כאן:*\n${approveUrl}\n\n_צייד טיסות ✈️_`;
-        await sendWhatsApp(settings, settings.admin_whatsapp, adminMsg);
-      } else if (status === "found" && settings.green_instance && settings.green_token) {
+        await sendNotice(settings, settings.admin_email, "🔔 בקשה חדשה מחכה לאישור — צייד טיסות", adminMsg);
+      } else if (status === "found") {
         await sendTeaserWithPayment(sb, settings, request, customerTeaser);
       }
 

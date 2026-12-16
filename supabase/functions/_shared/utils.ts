@@ -161,27 +161,38 @@ export async function fetchRetry(
   throw lastErr ?? new Error("fetchRetry: exhausted");
 }
 
-// ---- Send WhatsApp via Green API --------------------------------------------
+// ---- Send email via Resend ---------------------------------------------------
+// Email is the active customer channel until the Meta WhatsApp templates are
+// approved. Sends through Resend's HTTP API with flight-hunter's own key.
 
-export async function sendWhatsApp(
-  settings: { green_instance?: string; green_token?: string },
-  phone: string,
-  message: string
+export type EmailSettings = {
+  resend_api_key?: string;
+  email_from?: string;       // e.g. noreply@flighthunter.co.il
+  email_from_name?: string;  // e.g. צייד טיסות
+};
+
+export async function sendEmail(
+  settings: EmailSettings,
+  to: string,
+  subject: string,
+  html: string
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!settings.green_instance || !settings.green_token) {
-    return { ok: false, error: "green api not configured" };
-  }
+  if (!settings.resend_api_key) return { ok: false, error: "resend not configured" };
+  if (!to || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return { ok: false, error: "no/invalid recipient email" };
+  const addr = settings.email_from || "noreply@flighthunter.co.il";
+  const from = settings.email_from_name ? `${settings.email_from_name} <${addr}>` : addr;
   try {
-    const r = await fetchWithTimeout(
-      `https://api.green-api.com/waInstance${settings.green_instance}/sendMessage/${settings.green_token}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chatId: toChatId(phone), message }),
-        timeoutMs: 8_000,
-      }
-    );
-    if (!r.ok) return { ok: false, error: `green api status ${r.status}` };
+    const r = await fetchWithTimeout("https://api.resend.com/emails", {
+      method: "POST",
+      timeoutMs: 12_000,
+      headers: {
+        Authorization: `Bearer ${settings.resend_api_key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ from, to: [to], subject, html }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) return { ok: false, error: `resend ${r.status}: ${JSON.stringify(data?.message || data?.name || data)}` };
     return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e) };
@@ -288,37 +299,125 @@ export function flightTemplate(
   }
 }
 
+// ---- Email templates (Hebrew, RTL, branded) ---------------------------------
+
+const esc = (s: string) =>
+  (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const nl2br = (s: string) => esc(s).replace(/\n/g, "<br>");
+
+function emailWrap(bodyHtml: string): string {
+  return (
+    `<!DOCTYPE html><html dir="rtl" lang="he"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"></head>` +
+    `<body style="margin:0;padding:0;background:#f4f6f8;font-family:Arial,Helvetica,sans-serif;">` +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f8;padding:24px 0;"><tr><td align="center">` +
+    `<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.06);">` +
+    `<tr><td style="background:#0b5fff;padding:20px 28px;color:#ffffff;font-size:20px;font-weight:bold;">✈️ צייד טיסות</td></tr>` +
+    `<tr><td style="padding:28px;direction:rtl;text-align:right;color:#1a1a1a;font-size:16px;line-height:1.7;">${bodyHtml}</td></tr>` +
+    `<tr><td style="padding:16px 28px;background:#f0f2f5;color:#888;font-size:12px;direction:rtl;text-align:right;line-height:1.6;">` +
+    `הודעה זו נשלחה ע"י צייד טיסות ✈️<br>המחירים נכונים לרגע החיפוש ועשויים להשתנות · ההזמנה מתבצעת ישירות מול חברת התעופה או אתר ההזמנות</td></tr>` +
+    `</table></td></tr></table></body></html>`
+  );
+}
+
+const quoteBox = (s: string) =>
+  `<div style="background:#f4f6f8;border-right:3px solid #0b5fff;padding:12px 16px;margin:14px 0;border-radius:6px;color:#333;">${nl2br(s)}</div>`;
+
+/** Map a funnel message to a branded HTML email (subject + body). */
+export function flightEmail(
+  kind: FlightMsgKind,
+  v: { name?: string; summary?: string; price?: string; payUrl?: string; details?: string }
+): { subject: string; html: string } {
+  const name = esc((v.name || "").trim());
+  switch (kind) {
+    case "received":
+      return {
+        subject: "קיבלנו את הבקשה שלך — צייד טיסות ✈️",
+        html: emailWrap(
+          `<p>שלום ${name} 👋</p><p>קיבלנו את הבקשה שלך:</p>${quoteBox(v.summary || "הבקשה שלך")}` +
+            `<p>אנחנו מתחילים לחפש עבורך את הטיסות הטובות ביותר, ונעדכן אותך בהקדם.</p>`
+        ),
+      };
+    case "offer":
+      return {
+        subject: "מצאנו עבורך הצעה מתאימה — צייד טיסות ✈️",
+        html: emailWrap(
+          `<p>שלום ${name} 👋</p>` +
+            `<p>מצאנו הצעה מתאימה לבקשתך${v.summary ? ` ("${esc(v.summary)}")` : ""}, החל מ-<strong>${esc(v.price || "")}</strong>.</p>` +
+            `<p>לקבלת כל פרטי הטיסה, לחצ/י על הכפתור לתשלום מאובטח:</p>` +
+            `<p style="text-align:center;margin:28px 0;"><a href="${esc(v.payUrl || "#")}" style="background:#0b5fff;color:#ffffff;text-decoration:none;padding:14px 34px;border-radius:8px;font-weight:bold;display:inline-block;">💳 לתשלום וקבלת הפרטים</a></p>` +
+            `<p style="font-size:13px;color:#888;">אם הכפתור לא עובד, העתק/י את הקישור לדפדפן:<br>${esc(v.payUrl || "")}</p>`
+        ),
+      };
+    case "full":
+      return {
+        subject: "התשלום התקבל — הפרטים המלאים שלך ✈️",
+        html: emailWrap(
+          `<p>שלום ${name} 🎉</p><p>התשלום התקבל, תודה רבה! הנה הפרטים המלאים:</p>${quoteBox(v.details || "הפרטים המלאים יישלחו אליך בהקדם.")}` +
+            `<p>שאלות? פשוט השב/י למייל הזה 😊</p>`
+        ),
+      };
+    case "notfound":
+      return {
+        subject: "לא נמצאו טיסות מתאימות — לא בוצע חיוב ✈️",
+        html: emailWrap(
+          `<p>שלום ${name} 🙏</p>` +
+            `<p>סרקנו עבור הבקשה${v.summary ? ` "${esc(v.summary)}"` : ""} אך לא מצאנו כרגע טיסה מתאימה.</p>` +
+            `<p style="font-size:17px;"><strong>לא בוצע כל חיוב.</strong></p>` +
+            `<p>אפשר לנסות שוב עם תאריכים גמישים יותר — ונשמח לעזור.</p>`
+        ),
+      };
+  }
+}
+
 /**
- * Send a customer funnel message on the INDEPENDENT Meta channel when configured;
- * otherwise fall back to the existing Green free-text (so current behaviour is
- * untouched until the Meta token + approved templates are live).
+ * Send a customer funnel message on the active channel.
+ *   channel = "whatsapp"  → Meta Cloud template (only when templates are approved)
+ *   channel = "email"     → branded Resend email (the default bridge channel)
+ * If WhatsApp is selected but the send fails and an email is on file, the email
+ * is used as a safety net so the customer still gets the message.
  */
 export async function sendFlight(
-  settings: MetaSettings & { green_instance?: string; green_token?: string },
-  phone: string,
+  settings: MetaSettings & EmailSettings & { channel?: string },
+  contact: { phone?: string; email?: string },
   kind: FlightMsgKind,
-  vars: { name?: string; summary?: string; price?: string; payUrl?: string; details?: string },
-  fallbackText: string
-): Promise<{ ok: boolean; error?: string; via: "meta" | "green"; metaError?: string }> {
-  // Preferred channel: the independent Meta Cloud template. If Meta is configured
-  // but the send fails (e.g. a template is still PENDING Meta approval, or a
-  // transient Graph error), fall back to the Green free-text so the customer
-  // still gets the message. Once templates are APPROVED the Meta path simply
-  // succeeds and Green is never touched — no code change needed to switch over.
-  if (metaReady(settings)) {
+  vars: { name?: string; summary?: string; price?: string; payUrl?: string; details?: string }
+): Promise<{ ok: boolean; error?: string; via: "whatsapp" | "email" }> {
+  const channel = (settings.channel || "email").toLowerCase();
+
+  if (channel === "whatsapp" && metaReady(settings) && contact.phone) {
     const { template, components } = flightTemplate(kind, vars);
-    const r = await sendViaMeta(settings, phone, { template, components });
-    if (r.ok) return { ok: true, via: "meta" };
-    const g = await sendWhatsApp(settings, phone, fallbackText);
-    return {
-      ok: g.ok,
-      error: g.ok ? undefined : `meta failed (${r.error}); green failed (${g.error})`,
-      via: "green",
-      metaError: r.error,
-    };
+    const r = await sendViaMeta(settings, contact.phone, { template, components });
+    if (r.ok) return { ok: true, via: "whatsapp" };
+    if (contact.email) {
+      const { subject, html } = flightEmail(kind, vars);
+      const e = await sendEmail(settings, contact.email, subject, html);
+      return {
+        ok: e.ok,
+        error: e.ok ? undefined : `whatsapp failed (${r.error}); email failed (${e.error})`,
+        via: "email",
+      };
+    }
+    return { ok: false, error: r.error, via: "whatsapp" };
   }
-  const r = await sendWhatsApp(settings, phone, fallbackText);
-  return { ok: r.ok, error: r.error, via: "green" };
+
+  // Default: email channel.
+  if (contact.email) {
+    const { subject, html } = flightEmail(kind, vars);
+    const e = await sendEmail(settings, contact.email, subject, html);
+    return { ok: e.ok, error: e.error, via: "email" };
+  }
+  return { ok: false, error: "no email on file (and whatsapp channel unavailable)", via: "email" };
+}
+
+/** Send a freeform branded notice email — used for admin alerts and legacy paths. */
+export async function sendNotice(
+  settings: EmailSettings,
+  to: string,
+  subject: string,
+  text: string
+): Promise<{ ok: boolean; error?: string }> {
+  return sendEmail(settings, to, subject, emailWrap(`<div>${nl2br(text)}</div>`));
 }
 
 // ---- Validation --------------------------------------------------------------

@@ -7,7 +7,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   SB_URL, SB_PUBLISHABLE, SB_SERVICE,
   corsHeaders, jsonResponse,
-  heCity, tripLabel, sendWhatsApp, sendFlight, metaReady,
+  heCity, tripLabel, sendNotice, sendFlight, metaReady,
   fetchWithTimeout,
   logInfo, logError,
 } from "../_shared/utils.ts";
@@ -150,8 +150,8 @@ serve(async (req) => {
         await sb.from("requests").update({
           admin_notes: `payment verification failed: ${verdict.reason}`,
         }).eq("id", requestId);
-        if (settings.admin_whatsapp) {
-          await sendWhatsApp(settings, settings.admin_whatsapp,
+        if (settings.admin_email) {
+          await sendNotice(settings, settings.admin_email, "⚠️ אימות תשלום נכשל — צייד טיסות",
             `⚠️ *אימות תשלום נכשל!*\n\n` +
             `👤 ${request.name} (${request.whatsapp})\n` +
             `📋 בקשה: ${requestId.slice(0, 8)}\n` +
@@ -188,8 +188,8 @@ serve(async (req) => {
       await sb.from("requests").update({ amount_paid: amountPaid }).eq("id", requestId);
     }
 
-    // ---- Send full details via WhatsApp (Meta preferred, Green fallback) ----
-    if (metaReady(settings) || (settings.green_instance && settings.green_token)) {
+    // ---- Send full details on the active channel (email now, Meta when live) ----
+    if (metaReady(settings) || settings.resend_api_key) {
       const aiResp = request.ai_response || {};
       const customerFull = aiResp.customer_full || "";
 
@@ -225,9 +225,8 @@ serve(async (req) => {
       msg += `_צייד טיסות ✈️ — תודה שבחרת בנו!_`;
 
       const sendRes = await sendFlight(
-        settings, request.whatsapp, "full",
+        settings, { phone: request.whatsapp, email: request.email }, "full",
         { name: request.name, details: customerFull || "הפרטים המלאים יישלחו אליך בנפרד בהקדם." },
-        msg,
       );
       if (sendRes.ok) {
         await sb.from("requests").update({
@@ -239,7 +238,7 @@ serve(async (req) => {
       }
 
       // Notify admin
-      if (settings.admin_whatsapp) {
+      if (settings.admin_email) {
         const adminMsg =
           `💳 *תשלום התקבל!*\n\n` +
           `👤 ${request.name} (${request.whatsapp})\n` +
@@ -251,7 +250,7 @@ serve(async (req) => {
           `💰 ₪${amountPaid}\n📋 בקשה: ${requestId.slice(0, 8)}\n\n` +
           `${sendRes.ok ? "✅ פרטי הטיסות נשלחו ללקוח." : "⚠️ שליחת ההודעה ללקוח נכשלה — בדוק ידנית."}\n` +
           `_צייד טיסות ✈️_`;
-        await sendWhatsApp(settings, settings.admin_whatsapp, adminMsg);
+        await sendNotice(settings, settings.admin_email, "💳 תשלום התקבל — צייד טיסות", adminMsg);
       }
     }
 

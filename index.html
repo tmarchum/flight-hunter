@@ -622,8 +622,8 @@ const FlightForm = ({type, go, price='249'}) => {
       // Save personal details for auto-fill next time
       try { localStorage.setItem('fh_user', JSON.stringify({name:f.name, whatsapp:phone, email:f.email})); } catch(e){}
       // Trigger the search Edge Function. It handles the customer ack,
-      // engine search, and admin notification server-side — API keys and
-      // the Green token never touch the browser.
+      // engine search, and admin notification server-side — all API keys
+      // (Resend, Meta, SUMIT) stay server-side and never touch the browser.
       if (settings.webhook_search) {
         try { await fetch(settings.webhook_search, {method:'POST',headers:{'Content-Type':'application/json','Authorization':`Bearer ${SB_KEY}`},body:JSON.stringify({id: data?.id})}); } catch(e){}
       }
@@ -1056,14 +1056,40 @@ const Admin = ({go}) => {
           </div>
         </div>
 
+        <h3 style={{fontSize:18,fontWeight:700,margin:'0 0 16px'}}>📡 ערוץ תקשורת עם הלקוח</h3>
+        <div className="card" style={{padding:16,marginBottom:24}}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+            <div>
+              <span style={{fontWeight:700,fontSize:14}}>איך נשלחות ההודעות ללקוח?</span>
+              <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>
+                {settings.channel==='whatsapp'
+                  ? 'WhatsApp (Meta) — פעיל רק אם התבניות אושרו; אחרת נופל אוטומטית למייל'
+                  : 'מייל (Resend) — כל ההודעות נשלחות למייל שהלקוח מילא'}
+              </p>
+            </div>
+            <div style={{display:'flex',gap:8}}>
+              {[{v:'email',l:'📧 מייל'},{v:'whatsapp',l:'💬 וואטסאפ'}].map(opt=>(
+                <button key={opt.v}
+                  onClick={()=>{setSettings(s=>({...s,channel:opt.v}));saveSetting('channel',opt.v);}}
+                  style={{padding:'8px 16px',borderRadius:10,border:'none',cursor:'pointer',fontFamily:'Heebo',fontWeight:700,fontSize:13,
+                    background:(settings.channel||'email')===opt.v?'#3b82f6':'#1e1e2e',
+                    color:(settings.channel||'email')===opt.v?'#fff':'#6b7280'}}
+                >{opt.l}</button>
+              ))}
+            </div>
+          </div>
+        </div>
+
         <h3 style={{fontSize:18,fontWeight:700,margin:'0 0 16px'}}>🔑 מפתחות API</h3>
         {[
           {key:'serpapi_key',label:'SerpApi Key (Google Flights)',desc:'serpapi.com → My Account → API Key'},
           {key:'skyfare_key',label:'SkyFare / RapidAPI Key',desc:'rapidapi.com → SkyFare API → X-RapidAPI-Key'},
           {key:'claude_key',label:'Claude API Key',desc:'console.anthropic.com → API Keys'},
-          {key:'green_instance',label:'Green API Instance ID',desc:'green-api.com → Instance ID'},
-          {key:'green_token',label:'Green API Token',desc:'green-api.com → API Token'},
-          {key:'admin_whatsapp',label:'WhatsApp מנהל',desc:'מספר WhatsApp של המנהל לקבלת התראות (למשל 0501234567)'},
+          {key:'resend_api_key',label:'Resend API Key',desc:'resend.com → API Keys (לשליחת מיילים ללקוחות)'},
+          {key:'email_from',label:'כתובת מייל שולח',desc:'למשל noreply@flighthunter.co.il (חייב דומיין מאומת ב-Resend)'},
+          {key:'email_from_name',label:'שם השולח במייל',desc:'למשל צייד טיסות'},
+          {key:'admin_email',label:'מייל מנהל (התראות)',desc:'לכאן יגיעו התראות על בקשות/תשלומים חדשים'},
+          {key:'admin_whatsapp',label:'WhatsApp מנהל',desc:'מספר WhatsApp של המנהל (לבדיקת שליחת Meta; למשל 0501234567)'},
           {key:'sumit_company_id',label:'SUMIT Company ID',desc:'sumit.co.il → הגדרות חברה'},
           {key:'sumit_api_key',label:'SUMIT API Key',desc:'sumit.co.il → API Key'},
           {key:'admin_password',label:'סיסמת מנהל',desc:'הסיסמה לכניסה לדשבורד'},
@@ -1512,6 +1538,10 @@ const IntakeForm = ({go, price='249', vipPrice='299'}) => {
   },[]);
 
   const submit = async () => {
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test((f.email||'').trim())) {
+      alert('נא להזין כתובת אימייל תקינה — לשם יישלחו העדכונים והפרטים.');
+      return;
+    }
     setLoading(true);
     let phone = (f.whatsapp||'').replace(/[^0-9]/g,'');
     if (phone.startsWith('972')) phone = '0' + phone.slice(3);
@@ -1554,8 +1584,8 @@ const IntakeForm = ({go, price='249', vipPrice='299'}) => {
         <h1 style={{fontSize:24,fontWeight:900,marginBottom:10}}>הבקשה נקלטה!</h1>
         <p style={{color:'#9ca3af',marginBottom:24}}>
           {mode==='auto'
-            ? 'הסוכן החכם מתחיל לחפש עכשיו. ברגע שנמצא משהו טוב — תקבל הודעת WhatsApp עם מה שמצאנו.'
-            : 'תומר יבדוק את הבקשה באופן אישי ויחזור אליך ב-WhatsApp בהקדם.'}
+            ? 'הסוכן החכם מתחיל לחפש עכשיו. ברגע שנמצא משהו טוב — נעדכן אותך במייל עם מה שמצאנו.'
+            : 'תומר יבדוק את הבקשה באופן אישי ויחזור אליך במייל בהקדם.'}
         </p>
         <button className="btn btn-p" onClick={()=>go('home')}>חזור לדף הבית</button>
       </div>
@@ -1602,15 +1632,16 @@ const IntakeForm = ({go, price='249', vipPrice='299'}) => {
           <div><span className="lbl">WhatsApp *</span><input autoComplete="tel" type="tel" value={f.whatsapp} onChange={e=>u('whatsapp',e.target.value)} placeholder="050-1234567"/></div>
         </div>
         <div style={{marginBottom:20}}>
-          <span className="lbl">אימייל (אופציונלי)</span>
+          <span className="lbl">אימייל *</span>
           <input autoComplete="email" type="email" value={f.email} onChange={e=>u('email',e.target.value)} placeholder="you@email.com"/>
+          <p style={{fontSize:11.5,color:'#6b7280',marginTop:4}}>לכאן נשלח את העדכונים ואת פרטי הטיסה המלאים</p>
         </div>
 
-        <button className="btn" disabled={!f.name||!f.whatsapp||!f.request_text||loading} onClick={submit}
-          style={{width:'100%',padding:'14px',fontSize:16,background:'linear-gradient(135deg,#2563eb,#1d4ed8)',color:'#fff',border:'none',borderRadius:12,cursor:'pointer',opacity:(!f.name||!f.whatsapp||!f.request_text||loading)?0.5:1}}>
+        <button className="btn" disabled={!f.name||!f.whatsapp||!f.email||!f.request_text||loading} onClick={submit}
+          style={{width:'100%',padding:'14px',fontSize:16,background:'linear-gradient(135deg,#2563eb,#1d4ed8)',color:'#fff',border:'none',borderRadius:12,cursor:'pointer',opacity:(!f.name||!f.whatsapp||!f.email||!f.request_text||loading)?0.5:1}}>
           {loading ? '⏳ שולח...' : (mode==='auto' ? '🔎 שלחו לחיפוש' : '👑 שלחו לטיפול אישי')}
         </button>
-        <p style={{textAlign:'center',fontSize:12,color:'#6b7280',marginTop:12}}>וואטסאפ משמש להתקשרות בלבד · תשלום מאובטח · פרטים מלאים רק לאחר תשלום</p>
+        <p style={{textAlign:'center',fontSize:12,color:'#6b7280',marginTop:12}}>העדכונים והפרטים נשלחים למייל · תשלום מאובטח · פרטים מלאים רק לאחר תשלום</p>
       </div>
     </div>
   );
