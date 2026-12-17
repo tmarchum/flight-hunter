@@ -216,7 +216,7 @@ const VIP_SEARCH_TOOL = {
 // A single priced leg the agent found. Kept per search so we can pair outbound
 // and return legs into round-trip options deterministically, instead of trusting
 // the model's free-text prose for the customer-facing numbers.
-type Leg = { route: string; from: string; to: string; date: string; price: number; airline: string; stops: number; depart?: string; arrive?: string };
+type Leg = { route: string; from: string; to: string; date: string; price: number; airline: string; stops: number; depart?: string; arrive?: string; flightNo?: string };
 // One offer we present to the customer. Built from legs; the teaser hides the
 // exact date + airline (that's the paid value), the full message reveals them.
 type TripOption = {
@@ -224,6 +224,7 @@ type TripOption = {
   outDate: string; retDate?: string; outDow: string; retDow?: string;
   airlineOut: string; airlineRet?: string; stopsOut: number; stopsRet?: number;
   outDepart?: string; outArrive?: string; retDepart?: string; retArrive?: string;
+  flightNoOut?: string; flightNoRet?: string;
 };
 
 const HE_DOW = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
@@ -277,6 +278,7 @@ function buildTripOptions(found: Leg[]): TripOption[] {
             outDate: o.date, retDate: br.date, outDow: dowHe(o.date), retDow: dowHe(br.date),
             airlineOut: o.airline, airlineRet: br.airline, stopsOut: o.stops, stopsRet: br.stops,
             outDepart: o.depart, outArrive: o.arrive, retDepart: br.depart, retArrive: br.arrive,
+            flightNoOut: o.flightNo, flightNoRet: br.flightNo,
           });
         }
       }
@@ -286,6 +288,7 @@ function buildTripOptions(found: Leg[]): TripOption[] {
       opts.push({
         dest, oneWay: true, total: o.price, outDate: o.date, outDow: dowHe(o.date),
         airlineOut: o.airline, stopsOut: o.stops, outDepart: o.depart, outArrive: o.arrive,
+        flightNoOut: o.flightNo,
       });
     }
   }
@@ -325,10 +328,12 @@ function optFromLegs(dest: string, o: Leg, r: Leg | null): TripOption {
     outDate: o.date, retDate: r.date, outDow: dowHe(o.date), retDow: dowHe(r.date),
     airlineOut: o.airline, airlineRet: r.airline, stopsOut: o.stops, stopsRet: r.stops,
     outDepart: o.depart, outArrive: o.arrive, retDepart: r.depart, retArrive: r.arrive,
+    flightNoOut: o.flightNo, flightNoRet: r.flightNo,
   };
   return {
     dest, oneWay: true, total: o.price, outDate: o.date, outDow: dowHe(o.date),
     airlineOut: o.airline, stopsOut: o.stops, outDepart: o.depart, outArrive: o.arrive,
+    flightNoOut: o.flightNo,
   };
 }
 
@@ -369,14 +374,16 @@ function buildFull(options: TripOption[], pax = 1, reqLine = ""): string {
   s += `הנה הפרטים המלאים של האפשרויות שמצאנו (${priceLabel(pax)}):\n`;
   options.forEach((o, i) => {
     s += `\n✈️ אפשרות ${i + 1} — ${destHe(o.dest)}\n`;
+    const fnOut = o.flightNoOut ? ` · טיסה ${o.flightNoOut}` : "";
+    const fnRet = o.flightNoRet ? ` · טיסה ${o.flightNoRet}` : "";
     if (o.oneWay) {
       s += `   הלוך: ${fmtDate(o.outDate)} (יום ${o.outDow})${o.outDepart ? `, ${o.outDepart}→${o.outArrive}` : ""}\n` +
-        `   חברה: ${o.airlineOut} · ${o.stopsOut === 0 ? "ישיר" : o.stopsOut + " עצירות"}\n` +
+        `   חברה: ${o.airlineOut}${fnOut} · ${o.stopsOut === 0 ? "ישיר" : o.stopsOut + " עצירות"}\n` +
         `   מחיר: כ-$${Math.round(o.total)} (הלוך בלבד)\n`;
     } else {
       const n = nightsOf(o);
-      s += `   הלוך: ${fmtDate(o.outDate)} (יום ${o.outDow})${o.outDepart ? `, ${o.outDepart}→${o.outArrive}` : ""} · ${o.airlineOut} · ${o.stopsOut === 0 ? "ישיר" : o.stopsOut + " עצירות"}\n` +
-        `   חזור: ${fmtDate(o.retDate!)} (יום ${o.retDow})${o.retDepart ? `, ${o.retDepart}→${o.retArrive}` : ""} · ${o.airlineRet} · ${o.stopsRet === 0 ? "ישיר" : o.stopsRet + " עצירות"}\n` +
+      s += `   הלוך: ${fmtDate(o.outDate)} (יום ${o.outDow})${o.outDepart ? `, ${o.outDepart}→${o.outArrive}` : ""} · ${o.airlineOut}${fnOut} · ${o.stopsOut === 0 ? "ישיר" : o.stopsOut + " עצירות"}\n` +
+        `   חזור: ${fmtDate(o.retDate!)} (יום ${o.retDow})${o.retDepart ? `, ${o.retDepart}→${o.retArrive}` : ""} · ${o.airlineRet}${fnRet} · ${o.stopsRet === 0 ? "ישיר" : o.stopsRet + " עצירות"}\n` +
         `   ${n ? `${n} לילות · ` : ""}סה"כ כ-$${Math.round(o.total)}\n`;
     }
   });
@@ -676,7 +683,7 @@ async function runStructuredSearch(
       const legs = await searchSerpApi(settings, pax, from, to, date);
       for (const f of legs.slice(0, 6)) {
         if (typeof f.price_usd === "number") {
-          found.push({ route: `${from}→${to}`, from, to, date, price: f.price_usd, airline: f.airline, stops: f.stops, depart: f.departure_time, arrive: f.arrival_time });
+          found.push({ route: `${from}→${to}`, from, to, date, price: f.price_usd, airline: f.airline, stops: f.stops, depart: f.departure_time, arrive: f.arrival_time, flightNo: flightNoOf(f) });
         }
       }
     } catch (e) { logError("structured_search.leg", e, { from, to, date }); }
@@ -887,6 +894,14 @@ interface FlightResult {
   booking_url?: string | null;
   layovers?: any[];
   flights_detail?: any[];
+}
+
+// Join the per-segment flight numbers of a result into one label, e.g.
+// "W6 2345" for a direct flight or "W6 2345 / W6 3312" for a connection.
+// SerpApi's flight_number already includes the carrier code.
+function flightNoOf(f: FlightResult): string {
+  const nums = (f.flights_detail || []).map((s: any) => s?.flight_number).filter(Boolean);
+  return nums.join(" / ");
 }
 
 async function searchSerpApi(
