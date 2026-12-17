@@ -96,6 +96,7 @@
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script>
     tailwind.config = {
       theme: { extend: {
@@ -197,12 +198,41 @@ const SB_URL = 'https://stncskqjrmecjckxldvi.supabase.co';
 const SB_KEY = 'sb_publishable_8MkxUO2bv-j-19qulr6Ong_UnVY915I';
 const sb = window.supabase.createClient(SB_URL, SB_KEY);
 
+// Flight-hunter's OWN Google OAuth client — independent of vaad1 / Supabase Auth.
+// Public client id, no secret in the browser. Admin sign-in flows through Google
+// Identity Services → the admin-gate Edge Function verifies the Google token +
+// the fh_admin_users allowlist and returns a short-lived flight-hunter session
+// token. That token (not a password) authorizes every admin action.
+const FH_GOOGLE_CLIENT_ID = '253413005593-msu0mun2bmhsvse5l73fr7d37g94gmtf.apps.googleusercontent.com';
+const ADMIN_GATE = SB_URL + '/functions/v1/admin-gate';
+
+// Call the admin-gate Edge Function. `tok` is the flight-hunter session token
+// (null only for the login action). Throws on any non-ok / auth-expired response.
+async function callGate(tok, action, params = {}) {
+  const res = await fetch(ADMIN_GATE, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'apikey': SB_KEY,
+      'Authorization': 'Bearer ' + SB_KEY,
+      ...(tok ? {'x-fh-token': tok} : {}),
+    },
+    body: JSON.stringify({action, ...params}),
+  });
+  let j = {};
+  try { j = await res.json(); } catch {}
+  if (!res.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + res.status));
+  return j.data;
+}
+
 const DB = {
-  // Admin-only: full request list via password-gated RPC (RLS blocks direct reads)
-  async getRequests(password) {
-    const {data,error} = await sb.rpc('get_admin_requests', {p_password: password});
-    if (error) throw error;
-    return data || [];
+  // Admin sign-in: exchange a Google ID token for a flight-hunter session token.
+  async adminLogin(idToken) {
+    return await callGate(null, 'login', {id_token: idToken});
+  },
+  // Admin-only: full request list (server-side via admin-gate / service role)
+  async getRequests(tok) {
+    return await callGate(tok, 'requests_list');
   },
   // Insert with a client-generated id and no RETURNING — the anon role has
   // insert-only access, so we can't select the row back.
@@ -216,54 +246,52 @@ const DB = {
     const {error} = await sb.from('requests').insert([{...row, id}]);
     return {data: error ? null : {id}, error};
   },
-  // Admin-only: status/notes updates via password-gated RPC
-  async updateRequest(password, id, updates) {
-    const {error} = await sb.rpc('update_admin_request', {
-      p_password: password, p_id: id,
-      p_status: updates.status ?? null,
-      p_admin_notes: updates.admin_notes ?? null,
-      p_sent_at: updates.sent_at ?? null,
-      p_paid_at: updates.paid_at ?? null,
-    });
-    return {error};
-  },
   // Public settings — anon-readable subset (price, webhooks, test_mode, site_url).
-  // Used by the customer-facing pages.
+  // Used by the customer-facing pages. Stays a direct anon RPC.
   async getPublicSettings() {
     const {data} = await sb.rpc('get_public_settings');
     return data || {};
   },
-  // Admin settings — full read, password-gated. Throws if password is wrong.
-  async getAdminSettings(password) {
-    const {data, error} = await sb.rpc('get_admin_settings', {p_password: password});
-    if (error) throw error;
-    return data || {};
+  // Admin-only: status/notes updates
+  async updateRequest(tok, id, updates) {
+    await callGate(tok, 'request_update', {id, fields: {
+      p_status: updates.status ?? null,
+      p_admin_notes: updates.admin_notes ?? null,
+      p_sent_at: updates.sent_at ?? null,
+      p_paid_at: updates.paid_at ?? null,
+    }});
+    return {error: null};
   },
-  // Save a single setting. Password-gated; admin password must be passed in.
-  async saveAdminSetting(password, key, value) {
-    const {error} = await sb.rpc('set_admin_setting', {p_password: password, p_key: key, p_value: value});
-    if (error) throw error;
+  // Admin settings — full read (admin_password is stripped server-side).
+  async getAdminSettings(tok) {
+    return await callGate(tok, 'settings_get');
   },
-  // ---- Nudnik price-watches (password-gated CRUD; the cloud engine reads them) ----
-  async getNudnikWatches(password) {
-    const {data,error} = await sb.rpc('get_nudnik_watches', {p_password: password});
-    if (error) throw error;
-    return data || [];
+  async saveAdminSetting(tok, key, value) {
+    await callGate(tok, 'setting_set', {key, value});
   },
-  async createNudnikWatch(password, patch) {
-    const {data,error} = await sb.rpc('create_nudnik_watch', {p_password: password, p_patch: patch});
-    if (error) throw error;
-    return data;
+  // ---- Nudnik price-watches (the cloud engine reads them server-side) ----
+  async getNudnikWatches(tok) {
+    return await callGate(tok, 'nudnik_list');
   },
-  async setNudnikWatch(password, id, patch) {
-    const {data,error} = await sb.rpc('set_nudnik_watch', {p_password: password, p_id: id, p_patch: patch});
-    if (error) throw error;
-    return data;
+  async createNudnikWatch(tok, patch) {
+    return await callGate(tok, 'nudnik_create', {patch});
   },
-  async deleteNudnikWatch(password, id) {
-    const {error} = await sb.rpc('delete_nudnik_watch', {p_password: password, p_id: id});
-    if (error) throw error;
-  }
+  async setNudnikWatch(tok, id, patch) {
+    return await callGate(tok, 'nudnik_update', {id, patch});
+  },
+  async deleteNudnikWatch(tok, id) {
+    await callGate(tok, 'nudnik_delete', {id});
+  },
+  // ---- Admin allowlist management (owner only for add/remove) ----
+  async listAdmins(tok) {
+    return await callGate(tok, 'admins_list');
+  },
+  async addAdmin(tok, email) {
+    await callGate(tok, 'admin_add', {email});
+  },
+  async removeAdmin(tok, email) {
+    await callGate(tok, 'admin_remove', {email});
+  },
 };
 
 // ============ AIRPORTS DATABASE (Hebrew → IATA) ============
@@ -745,38 +773,50 @@ const FlightForm = ({type, go, price='249'}) => {
 
 // ============ ADMIN DASHBOARD ============
 const Admin = ({go}) => {
-  // adminPw is the password used to authenticate against the password-gated
-  // settings RPCs. Restored from sessionStorage so refreshes don't log you out.
-  const [adminPw, setAdminPw] = useState(sessionStorage.getItem('fh_admin_pw') || '');
-  const [authed, setAuthed] = useState(!!sessionStorage.getItem('fh_admin_pw'));
-  const [pw, setPw] = useState('');
+  // adminTok is the short-lived flight-hunter session token issued by the Google
+  // gate (admin-gate Edge Function). Restored from sessionStorage so refreshes
+  // don't log you out. `me` holds the signed-in admin's email + owner flag.
+  const [adminTok, setAdminTok] = useState(sessionStorage.getItem('fh_admin_token') || '');
+  const [authed, setAuthed] = useState(!!sessionStorage.getItem('fh_admin_token'));
+  const [me, setMe] = useState(() => { try { return JSON.parse(sessionStorage.getItem('fh_admin_me') || 'null'); } catch { return null; } });
+  const [loginErr, setLoginErr] = useState('');
   const [view, setView] = useState('requests'); // requests | settings | nudnik
   const [requests, setRequests] = useState([]);
   const [settings, setSettings] = useState({});
   const [watches, setWatches] = useState([]);
+  const [admins, setAdmins] = useState([]);
+  const [newAdmin, setNewAdmin] = useState('');
   const [nw, setNw] = useState({label:'',origin:'TLV',dest:'',outbound:'',ret:'',adults:6,target:'',fri:true,interval:480});
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState('all');
   const [sel, setSel] = useState(null);
   const [note, setNote] = useState('');
 
+  const logout = () => {
+    sessionStorage.removeItem('fh_admin_token');
+    sessionStorage.removeItem('fh_admin_me');
+    setAdminTok(''); setMe(null); setAuthed(false);
+  };
+
   const load = useCallback(async () => {
-    if (!adminPw) return;
+    if (!adminTok) return;
     setLoading(true);
     try {
-      const [reqs, sets, wl] = await Promise.all([DB.getRequests(adminPw), DB.getAdminSettings(adminPw), DB.getNudnikWatches(adminPw).catch(()=>[])]);
+      const [reqs, sets, wl] = await Promise.all([DB.getRequests(adminTok), DB.getAdminSettings(adminTok), DB.getNudnikWatches(adminTok).catch(()=>[])]);
       setRequests(reqs);
       setSettings(sets);
       setWatches(wl);
     } catch (e) {
-      // Password no longer valid (rotated server-side) — kick back to login.
-      sessionStorage.removeItem('fh_admin_pw');
+      // Session expired / token no longer valid — kick back to login.
+      sessionStorage.removeItem('fh_admin_token');
+      sessionStorage.removeItem('fh_admin_me');
       setAuthed(false);
-      setAdminPw('');
+      setAdminTok('');
+      setMe(null);
       alert('הסשן פג תוקף, התחבר מחדש');
     }
     setLoading(false);
-  }, [adminPw]);
+  }, [adminTok]);
 
   useEffect(()=>{ if(authed) load(); },[authed,load]);
   // Auto-refresh every 30 seconds
@@ -786,45 +826,88 @@ const Admin = ({go}) => {
     return ()=>clearInterval(iv);
   },[authed,load]);
 
-  const login = async () => {
+  // Google sign-in: receive the Google ID token, exchange it at the gate for a
+  // flight-hunter session token (only allowlisted emails get one).
+  const onGoogleCredential = async (resp) => {
+    setLoginErr('');
     try {
-      // Verify password by attempting the password-gated read.
-      await DB.getAdminSettings(pw);
-      setAdminPw(pw);
+      const {token, email, is_owner} = await DB.adminLogin(resp.credential);
+      const identity = {email, is_owner};
+      sessionStorage.setItem('fh_admin_token', token);
+      sessionStorage.setItem('fh_admin_me', JSON.stringify(identity));
+      setAdminTok(token);
+      setMe(identity);
       setAuthed(true);
-      sessionStorage.setItem('fh_admin_pw', pw);
     } catch (e) {
-      alert('סיסמה שגויה');
+      setLoginErr(e.message || 'ההתחברות נכשלה');
     }
   };
+
+  // Render the Google Identity Services button once the GIS script is ready and
+  // the login screen is showing. The script loads async, so we poll briefly.
+  const gsiRef = React.useRef(null);
+  useEffect(() => {
+    if (authed) return;
+    let tries = 0, stop = false;
+    const init = () => {
+      if (stop) return;
+      const g = window.google;
+      if (g && g.accounts && g.accounts.id && gsiRef.current) {
+        g.accounts.id.initialize({ client_id: FH_GOOGLE_CLIENT_ID, callback: onGoogleCredential });
+        gsiRef.current.innerHTML = '';
+        g.accounts.id.renderButton(gsiRef.current, {
+          theme: 'filled_blue', size: 'large', type: 'standard',
+          text: 'signin_with', shape: 'pill', locale: 'he', width: 280,
+        });
+        return;
+      }
+      if (tries++ < 50) setTimeout(init, 150);
+    };
+    init();
+    return () => { stop = true; };
+  }, [authed]);
+
+  // Owner: load the admin allowlist once signed in (for the ניהול מנהלים section).
+  useEffect(()=>{ if(authed && me?.is_owner) loadAdmins(); },[authed, me]);
 
   const setStatus = async (id,status) => {
     const updates = {status};
     if(status==='sent') updates.sent_at = new Date().toISOString();
     if(status==='paid') updates.paid_at = new Date().toISOString();
-    await DB.updateRequest(adminPw, id, updates);
+    await DB.updateRequest(adminTok, id, updates);
     setRequests(rs=>rs.map(r=>r.id===id?{...r,...updates}:r));
     if(sel?.id===id) setSel(s=>({...s,...updates}));
   };
 
   const saveNote = async () => {
-    await DB.updateRequest(adminPw, sel.id, {admin_notes:note});
+    await DB.updateRequest(adminTok, sel.id, {admin_notes:note});
     setRequests(rs=>rs.map(r=>r.id===sel.id?{...r,admin_notes:note}:r));
     setSel(s=>({...s,admin_notes:note}));
   };
 
   const saveSetting = async (key,val) => {
     try {
-      await DB.saveAdminSetting(adminPw, key, val);
+      await DB.saveAdminSetting(adminTok, key, val);
       setSettings(s=>({...s,[key]:val}));
-      // If the admin just changed their own password, update the saved auth.
-      if (key === 'admin_password') {
-        setAdminPw(val);
-        sessionStorage.setItem('fh_admin_pw', val);
-      }
     } catch (e) {
-      alert('שמירה נכשלה — בדוק שהסיסמה תקינה');
+      alert('שמירה נכשלה: ' + (e.message||e));
     }
+  };
+
+  // ---- Admin allowlist handlers (owner only for add/remove) ----
+  const loadAdmins = async () => {
+    try { setAdmins(await DB.listAdmins(adminTok)); } catch(e){ alert('טעינת המנהלים נכשלה: '+(e.message||e)); }
+  };
+  const addAdmin = async () => {
+    const em = (newAdmin||'').trim();
+    if(!em) return;
+    try { await DB.addAdmin(adminTok, em); setNewAdmin(''); loadAdmins(); }
+    catch(e){ alert('הוספה נכשלה: '+(e.message||e)); }
+  };
+  const removeAdmin = async (em) => {
+    if(!confirm('להסיר את '+em+' מרשימת המנהלים?')) return;
+    try { await DB.removeAdmin(adminTok, em); loadAdmins(); }
+    catch(e){ alert('הסרה נכשלה: '+(e.message||e)); }
   };
 
   // ---- Nudnik handlers ----
@@ -833,7 +916,7 @@ const Admin = ({go}) => {
   const createWatch = async () => {
     if(!nw.dest || !nw.outbound || !nw.ret || !nw.target){ alert('מלא יעד, תאריכי הלוך+חזור, ומספר וואטסאפ'); return; }
     try {
-      await DB.createNudnikWatch(adminPw, {
+      await DB.createNudnikWatch(adminTok, {
         label: nw.label || (nw.origin+'→'+nw.dest), origin: nw.origin.toUpperCase(), dest: nw.dest.toUpperCase(),
         outbound_dates: csv(nw.outbound), return_dates: csv(nw.ret),
         adults: +nw.adults, target_chat: nw.target, friday_morning_only: nw.fri,
@@ -845,11 +928,11 @@ const Admin = ({go}) => {
   };
   const patchLocalWatch = (id,field,val) => setWatches(ws=>ws.map(w=>w.id===id?{...w,[field]:val}:w));
   const saveWatch = async (id, patch) => {
-    try { await DB.setNudnikWatch(adminPw, id, patch); }
+    try { await DB.setNudnikWatch(adminTok, id, patch); }
     catch(e){ alert('עדכון נכשל: '+(e.message||e)); load(); }
   };
   const toggleWatch = async (w) => { patchLocalWatch(w.id,'active',!w.active); await saveWatch(w.id,{active:!w.active}); };
-  const delWatch = async (id) => { if(confirm('למחוק את הנודניק?')){ try{ await DB.deleteNudnikWatch(adminPw,id); load(); }catch(e){ alert('מחיקה נכשלה'); } } };
+  const delWatch = async (id) => { if(confirm('למחוק את הנודניק?')){ try{ await DB.deleteNudnikWatch(adminTok,id); load(); }catch(e){ alert('מחיקה נכשלה'); } } };
 
   const filtered = requests.filter(r =>
     tab==='all' ? true :
@@ -873,9 +956,9 @@ const Admin = ({go}) => {
   if(!authed) return (
     <div style={{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',padding:16}}>
       <div className="card" style={{padding:32,width:'100%',maxWidth:360}}>
-        <div style={{textAlign:'center',marginBottom:20}}><div style={{fontSize:36,marginBottom:8}}>🔐</div><h1 style={{fontSize:22,fontWeight:900,margin:0}}>כניסת מנהל</h1></div>
-        <input type="password" placeholder="סיסמה" value={pw} onChange={e=>setPw(e.target.value)} onKeyDown={e=>e.key==='Enter'&&login()} style={{marginBottom:12}}/>
-        <button className="btn btn-p" onClick={login}>התחבר</button>
+        <div style={{textAlign:'center',marginBottom:20}}><div style={{fontSize:36,marginBottom:8}}>🔐</div><h1 style={{fontSize:22,fontWeight:900,margin:0}}>כניסת מנהל</h1><p style={{fontSize:13,color:'#6b7280',marginTop:8}}>התחברות עם חשבון Google מורשה בלבד</p></div>
+        <div style={{display:'flex',justifyContent:'center',marginBottom:12}}><div ref={gsiRef}></div></div>
+        {loginErr && <p style={{color:'#ef4444',fontSize:13,textAlign:'center',marginBottom:12}}>{loginErr}</p>}
         <button className="btn btn-o" style={{marginTop:8}} onClick={()=>go('home')}>← חזור</button>
       </div>
     </div>
@@ -1083,7 +1166,6 @@ const Admin = ({go}) => {
           {key:'admin_whatsapp',label:'WhatsApp מנהל',desc:'מספר WhatsApp של המנהל (לבדיקת שליחת Meta; למשל 0501234567)'},
           {key:'sumit_company_id',label:'SUMIT Company ID',desc:'sumit.co.il → הגדרות חברה'},
           {key:'sumit_api_key',label:'SUMIT API Key',desc:'sumit.co.il → API Key'},
-          {key:'admin_password',label:'סיסמת מנהל',desc:'הסיסמה לכניסה לדשבורד'},
         ].map(item => (
           <div key={item.key} className="card" style={{padding:16,marginBottom:12}}>
             <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
@@ -1101,6 +1183,30 @@ const Admin = ({go}) => {
             <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>{item.desc}</p>
           </div>
         ))}
+
+        {/* Admin allowlist — owner only. Sign-in is Google-only; only emails here get in. */}
+        {me?.is_owner && (<>
+          <h3 style={{fontSize:18,fontWeight:700,margin:'32px 0 16px'}}>👥 ניהול מנהלים</h3>
+          <div className="card" style={{padding:16,marginBottom:12}}>
+            <p style={{fontSize:12,color:'#6b7280',marginBottom:12}}>רק כתובות Google שברשימה יכולות להיכנס לפאנל. הכניסה היא עם Google בלבד.</p>
+            <div style={{display:'flex',gap:8,marginBottom:14}}>
+              <input type="email" dir="ltr" value={newAdmin} onChange={e=>setNewAdmin(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addAdmin()} placeholder="name@gmail.com" style={{fontSize:13,flex:1}}/>
+              <button className="btn btn-p" style={{width:'auto',padding:'0 18px'}} onClick={addAdmin}>הוסף</button>
+            </div>
+            {admins.length===0
+              ? <p style={{fontSize:12,color:'#6b7280'}}>אין מנהלים טעונים — </p>
+              : admins.map(a=>(
+                <div key={a.email} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'8px 0',borderTop:'1px solid #1e1e2e'}}>
+                  <div style={{display:'flex',alignItems:'center',gap:8}}>
+                    <span dir="ltr" style={{fontSize:13,fontWeight:600}}>{a.email}</span>
+                    {a.is_owner && <span style={{background:'#f5a62320',color:'#f5a623',padding:'2px 8px',borderRadius:6,fontSize:11}}>בעלים</span>}
+                  </div>
+                  {!a.is_owner && <button onClick={()=>removeAdmin(a.email)} style={{background:'none',border:'none',color:'#ef4444',cursor:'pointer',fontFamily:'Heebo',fontSize:12}}>הסר</button>}
+                </div>
+              ))}
+          </div>
+        </>)}
+
         <h3 style={{fontSize:18,fontWeight:700,margin:'32px 0 16px'}}>🔗 Webhooks (Edge Functions)</h3>
         {[
           {key:'webhook_search',label:'Webhook חיפוש'},
@@ -1129,7 +1235,8 @@ const Admin = ({go}) => {
           <button className="tab tab-off" onClick={()=>setView('nudnik')}>🔔 נודניק</button>
           <button className="tab tab-off" onClick={()=>setView('settings')}>⚙️ הגדרות</button>
           <button onClick={load} style={{background:'#1e1e2e',border:'none',color:'#9ca3af',padding:'8px 12px',borderRadius:8,cursor:'pointer',fontFamily:'Heebo',fontSize:12}}>🔄</button>
-          <button onClick={()=>{sessionStorage.removeItem('fh_admin');setAuthed(false);}} style={{background:'none',border:'none',color:'#6b7280',cursor:'pointer',fontFamily:'Heebo',fontSize:12}}>יציאה</button>
+          {me?.email && <span style={{color:'#6b7280',fontSize:12}} dir="ltr">{me.email}</span>}
+          <button onClick={logout} style={{background:'none',border:'none',color:'#6b7280',cursor:'pointer',fontFamily:'Heebo',fontSize:12}}>יציאה</button>
         </div>
       </div>
       <div style={{padding:24,maxWidth:1400,margin:'0 auto'}}>
