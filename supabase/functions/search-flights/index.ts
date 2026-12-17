@@ -37,9 +37,13 @@ const VIP_AGENT_MODEL = "claude-haiku-5-5";
 // clock (far above 45s). A flexible window ("during September") now needs several
 // date samples across the month, so the old 22s/4-search budget starved it and
 // forced the useless messages-api fallback. See handleVip / runVipAgent.
-const VIP_AGENT_DEADLINE_MS = 45_000;
+// Supabase Edge wall-clock hard limit is 150s. The agent must finish searching
+// AND the post-search work (SUMIT link + emails) well under that, so the deadline
+// is kept conservative and the agent is told to batch its searches (many
+// search_flights calls in ONE turn) instead of one slow turn per search.
+const VIP_AGENT_DEADLINE_MS = 50_000;
 const VIP_AGENT_MAX_TURNS = 8;
-const VIP_AGENT_MAX_SEARCHES = 6; // hard cap on SerpApi calls per request
+const VIP_AGENT_MAX_SEARCHES = 8; // hard cap on SerpApi calls per request (round-trip = 2 legs each)
 
 // =============================================================
 // SUMIT — payment link creation
@@ -171,7 +175,7 @@ async function sendTeaserWithPayment(sb: any, settings: any, request: any, tease
   if (paymentUrl) {
     sendRes = await sendFlight(
       settings, { phone: request.whatsapp, email: request.email }, "offer",
-      { name: request.name, summary: request.notes || "הבקשה שלך", price: `₪${price}`, payUrl: paymentUrl },
+      { name: request.name, details: teaser, payUrl: paymentUrl },
     );
   } else {
     sendRes = { ok: false, error: "no payment link — offer not sent" };
@@ -208,13 +212,160 @@ const VIP_SEARCH_TOOL = {
   },
 };
 
+// ---- Round-trip option building (structured customer answer) ----------------
+// A single priced leg the agent found. Kept per search so we can pair outbound
+// and return legs into round-trip options deterministically, instead of trusting
+// the model's free-text prose for the customer-facing numbers.
+type Leg = { route: string; from: string; to: string; date: string; price: number; airline: string; stops: number; depart?: string; arrive?: string };
+// One offer we present to the customer. Built from legs; the teaser hides the
+// exact date + airline (that's the paid value), the full message reveals them.
+type TripOption = {
+  dest: string; oneWay: boolean; total: number;
+  outDate: string; retDate?: string; outDow: string; retDow?: string;
+  airlineOut: string; airlineRet?: string; stopsOut: number; stopsRet?: number;
+  outDepart?: string; outArrive?: string; retDepart?: string; retArrive?: string;
+};
+
+const HE_DOW = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
+const dowHe = (date: string): string => {
+  const d = new Date(date + "T00:00:00Z");
+  return isNaN(d.getTime()) ? "" : HE_DOW[d.getUTCDay()];
+};
+const fmtDate = (date: string): string => {
+  const d = new Date(date + "T00:00:00Z");
+  return isNaN(d.getTime()) ? date : `${d.getUTCDate()}/${d.getUTCMonth() + 1}`;
+};
+const IATA_HE: Record<string, string> = {
+  FCO: "רומא", CIA: "רומא", BUD: "בודפשט", ATH: "אתונה", LCA: "לרנקה", LHR: "לונדון",
+  LGW: "לונדון", STN: "לונדון", CDG: "פריז", ORY: "פריז", BCN: "ברצלונה", MAD: "מדריד",
+  JFK: "ניו יורק", EWR: "ניו יורק", AMS: "אמסטרדם", BER: "ברלין", PRG: "פראג", VIE: "וינה",
+  MXP: "מילאנו", BGY: "מילאנו", TLV: "תל אביב", LIS: "ליסבון", OPO: "פורטו", KRK: "קרקוב",
+};
+const destHe = (iata: string): string => IATA_HE[iata] || iata;
+
+// Pair outbound (origin→dest) and return (dest→origin) legs into the cheapest
+// round-trip per destination/day-pair; fall back to a one-way option when no
+// return leg was priced. Returns the 3 cheapest options.
+function buildTripOptions(found: Leg[]): TripOption[] {
+  if (!found.length) return [];
+  // Origin = the airport that appears most often as an endpoint (it's on every
+  // outbound AND every return leg, so it dominates).
+  const endpoint: Record<string, number> = {};
+  for (const f of found) { endpoint[f.from] = (endpoint[f.from] || 0) + 1; endpoint[f.to] = (endpoint[f.to] || 0) + 1; }
+  let origin = "TLV", best = -1;
+  for (const [ap, c] of Object.entries(endpoint)) if (c > best) { best = c; origin = ap; }
+  const outbound = found.filter((f) => f.from === origin);
+  const ret = found.filter((f) => f.to === origin);
+  const dests = [...new Set(outbound.map((f) => f.to))];
+  const opts: TripOption[] = [];
+  for (const dest of dests) {
+    const outs = [...outbound.filter((f) => f.to === dest)].sort((a, b) => a.price - b.price);
+    const rets = [...ret.filter((f) => f.from === dest)].sort((a, b) => a.price - b.price);
+    let madeRoundTrip = false;
+    if (rets.length) {
+      for (const o of outs) {
+        const od = Date.parse(o.date + "T00:00:00Z");
+        let br: Leg | undefined;
+        for (const r of rets) {
+          const diff = (Date.parse(r.date + "T00:00:00Z") - od) / 86400000;
+          if (diff >= 2 && diff <= 8 && (!br || r.price < br.price)) br = r;
+        }
+        if (br) {
+          madeRoundTrip = true;
+          opts.push({
+            dest, oneWay: false, total: o.price + br.price,
+            outDate: o.date, retDate: br.date, outDow: dowHe(o.date), retDow: dowHe(br.date),
+            airlineOut: o.airline, airlineRet: br.airline, stopsOut: o.stops, stopsRet: br.stops,
+            outDepart: o.depart, outArrive: o.arrive, retDepart: br.depart, retArrive: br.arrive,
+          });
+        }
+      }
+    }
+    if (!madeRoundTrip && outs[0]) {
+      const o = outs[0];
+      opts.push({
+        dest, oneWay: true, total: o.price, outDate: o.date, outDow: dowHe(o.date),
+        airlineOut: o.airline, stopsOut: o.stops, outDepart: o.depart, outArrive: o.arrive,
+      });
+    }
+  }
+  // Dedup by dest + day-of-week pair (keep cheapest), then 3 cheapest overall.
+  const seen = new Map<string, TripOption>();
+  for (const o of opts.sort((a, b) => a.total - b.total)) {
+    const k = `${o.dest}|${o.outDow}|${o.retDow || ""}`;
+    if (!seen.has(k)) seen.set(k, o);
+  }
+  let picked = [...seen.values()];
+  // Never mix: a one-way option shown next to round-trips reads as the "cheapest"
+  // but is only half a trip — misleading. Drop one-way whenever round-trips exist.
+  if (picked.some((o) => !o.oneWay)) picked = picked.filter((o) => !o.oneWay);
+  // Prefer direct (the common customer preference): direct options first, then by
+  // price — so a cheap 1-stop never outranks a direct flight.
+  const isDirect = (o: TripOption) => o.oneWay ? o.stopsOut === 0 : (o.stopsOut === 0 && o.stopsRet === 0);
+  return picked
+    .sort((a, b) => (isDirect(b) ? 1 : 0) - (isDirect(a) ? 1 : 0) || a.total - b.total)
+    .slice(0, 3);
+}
+
+// Price from the flight search is the total for the whole party, so the label
+// must say so (never "per person") to avoid wrong expectations after payment.
+const priceLabel = (pax: number): string => (pax > 1 ? `מחיר משוער סה"כ ל-${pax} נוסעים` : "מחיר משוער");
+
+const nightsOf = (o: TripOption): number =>
+  o.retDate ? Math.round((Date.parse(o.retDate + "T00:00:00Z") - Date.parse(o.outDate + "T00:00:00Z")) / 86400000) : 0;
+
+// Pre-payment teaser: laid out like a real assistant's answer — a block per
+// option, day-of-week + nights + estimated party price. No exact date / airline
+// (that's the paid value), no service fee.
+function buildTeaser(options: TripOption[], pax = 1, reqLine = ""): string {
+  const L = ["א", "ב", "ג"];
+  let s = reqLine ? `${reqLine}\n\n` : "";
+  s += `בדקנו כמה תאריכים לאורך החודש, והנה האפשרויות הטובות ביותר שמצאנו (${priceLabel(pax)}):\n`;
+  options.forEach((o, i) => {
+    const direct = o.oneWay ? o.stopsOut === 0 : (o.stopsOut === 0 && o.stopsRet === 0);
+    s += `\n✈️ אפשרות ${L[i] || i + 1} — ${destHe(o.dest)}${i === 0 ? " (מומלץ)" : ""}\n`;
+    if (o.oneWay) {
+      s += `   • הלוך ביום ${o.outDow}\n   • ${direct ? "טיסה ישירה" : "עם עצירה"}\n   • כ-$${Math.round(o.total)} (הלוך בלבד)\n`;
+    } else {
+      const n = nightsOf(o);
+      s += `   • הלוך ביום ${o.outDow}, חזרה ביום ${o.retDow}${n ? ` (${n} לילות)` : ""}\n   • ${direct ? "טיסה ישירה בשני הכיוונים" : "כולל עצירה"}\n   • כ-$${Math.round(o.total)} הלוך-ושוב\n`;
+    }
+  });
+  s += `\n📌 חשוב לדעת:\n`;
+  s += `   • הנחנו יציאה מתל אביב (אם לא ציינת אחרת).\n`;
+  s += `   • המחירים משוערים ומשתנים בזמן אמת.\n`;
+  s += `\n💡 אחרי התשלום נשלח לך את כל הפרטים המדויקים: התאריכים המלאים, חברת התעופה, שעות הטיסה והכוונה להזמנה.`;
+  return s;
+}
+
+// Post-payment full answer: exact dates, airline and times — the paid value.
+function buildFull(options: TripOption[], pax = 1, reqLine = ""): string {
+  let s = reqLine ? `${reqLine}\n\n` : "";
+  s += `הנה הפרטים המלאים של האפשרויות שמצאנו (${priceLabel(pax)}):\n`;
+  options.forEach((o, i) => {
+    s += `\n✈️ אפשרות ${i + 1} — ${destHe(o.dest)}\n`;
+    if (o.oneWay) {
+      s += `   הלוך: ${fmtDate(o.outDate)} (יום ${o.outDow})${o.outDepart ? `, ${o.outDepart}→${o.outArrive}` : ""}\n` +
+        `   חברה: ${o.airlineOut} · ${o.stopsOut === 0 ? "ישיר" : o.stopsOut + " עצירות"}\n` +
+        `   מחיר: כ-$${Math.round(o.total)} (הלוך בלבד)\n`;
+    } else {
+      const n = nightsOf(o);
+      s += `   הלוך: ${fmtDate(o.outDate)} (יום ${o.outDow})${o.outDepart ? `, ${o.outDepart}→${o.outArrive}` : ""} · ${o.airlineOut} · ${o.stopsOut === 0 ? "ישיר" : o.stopsOut + " עצירות"}\n` +
+        `   חזור: ${fmtDate(o.retDate!)} (יום ${o.retDow})${o.retDepart ? `, ${o.retDepart}→${o.retArrive}` : ""} · ${o.airlineRet} · ${o.stopsRet === 0 ? "ישיר" : o.stopsRet + " עצירות"}\n` +
+        `   ${n ? `${n} לילות · ` : ""}סה"כ כ-$${Math.round(o.total)}\n`;
+    }
+  });
+  s += `\nהמחירים נכונים לרגע החיפוש ומשתנים בזמן אמת. ההזמנה מתבצעת ישירות מול חברת התעופה או אתר ההזמנות.\nרוצה שנעזור גם בהזמנה עצמה? פשוט השב/י למייל הזה 😊`;
+  return s;
+}
+
 async function runVipAgent(
   settings: any,
   request: any,
   userPrompt: string
-): Promise<{ analysis: string; source: string; cheapest: number | null; error?: string }> {
+): Promise<{ analysis: string; source: string; cheapest: number | null; options: TripOption[]; error?: string }> {
   if (!settings.claude_key || !settings.serpapi_key) {
-    return { analysis: "", source: "", cheapest: null, error: "agent: missing claude_key or serpapi_key" };
+    return { analysis: "", source: "", cheapest: null, options: [], error: "agent: missing claude_key or serpapi_key" };
   }
 
   const today = new Date().toISOString().slice(0, 10);
@@ -225,9 +376,10 @@ async function runVipAgent(
     `1. הבן את הבקשה: מוצא, יעד(ים), תאריכים/חלון זמן, מספר נוסעים, העדפות. אם לא צוין מוצא — הנח תל אביב (TLV).\n` +
     `2. המר שמות ערים לקודי IATA בעצמך (אתונה=ATH, לונדון=LHR, רומא=FCO, בודפשט=BUD, פריז=CDG, ניו יורק=JFK וכו').\n` +
     `3. התאריך חייב להיות עתידי (אחרי ${today}). אם צוין חודש/תאריך בלי שנה והוא כבר עבר השנה — קח את אותו חודש בשנה הבאה. לעולם אל תחפש תאריך שכבר עבר.\n` +
-    `4. *חלון זמן גמיש* ("במהלך ספטמבר", "בקיץ", "3-4 ימים בספטמבר", "סוף דצמבר") = אל תכווץ ליום בודד! דגום כמה תאריכי יציאה פרושים על פני החלון (למשל 4 ימים בהפרש ~שבוע לאורך החודש) והשווה ביניהם. לכל יעד אפשרי דגום לפחות 2-3 תאריכים. החזר את הזול ביותר שמצאת, וציין אילו תאריכים בדקת.\n` +
-    `5. אם יש כמה יעדים ("רומא או בודפשט") — חפש לכל אחד מהם ודרג לפי מחיר.\n` +
-    `6. חובה לקרוא לכלי search_flights כדי לקבל מחירים אמיתיים לפני שאתה עונה. להלוך-ושוב — קריאה לכל כיוון. נצל את תקציב החיפושים כדי לכסות כמה תאריכים/יעדים.\n` +
+    `4. *הלוך-ושוב כברירת מחדל:* אלא אם הלקוח ביקש כיוון אחד בלבד, חפש גם טיסת הלוך (מוצא→יעד) וגם טיסת חזור (יעד→מוצא). אם צוין משך שהייה ("3-4 ימים", "שבוע") — טיסת החזור צריכה להיות ~המשך הזה אחרי ההלוך (ל-"3-4 ימים" בחר חזור 3 או 4 ימים אחרי ההלוך).\n` +
+    `5. *חלון זמן גמיש* ("במהלך ספטמבר", "בקיץ", "3-4 ימים בספטמבר") = אל תכווץ ליום בודד! לכל יעד דגום 2-3 זוגות של (הלוך, חזור) פרושים על פני החלון — למשל הלוך בתחילת החודש+חזור מתאים, והלוך באמצע/סוף+חזור מתאים. כך נוכל להציג ללקוח כמה אפשרויות מחיר. התאריך חייב להיות עתידי.\n` +
+    `6. אם יש כמה יעדים ("רומא או בודפשט") — חפש הלוך-ושוב לכל אחד מהם ודרג לפי מחיר כולל.\n` +
+    `6ב. חובה לקרוא לכלי search_flights לפני שאתה עונה — קריאה נפרדת לכל כיוון וכל תאריך. *חשוב למהירות: הוצא כמה קריאות search_flights יחד באותו תור (במקביל) במקום אחת-אחת* — תכנן מראש את כל החיפושים (הלוך+חזור לכל יעד ולכל זוג תאריכים) ושלח אותם בבת אחת. נהל תקציב: עדיף 2 יעדים × 2 זוגות הלוך-חזור (8 חיפושים) מאשר לבזבז הכל על יעד אחד.\n` +
     `7. אם חיפוש החזיר 0 תוצאות — זה לרוב רעש זמני של Google Flights, לא העדר טיסות. נסה יום סמוך (±2-3 ימים) באותו חלון לפני שאתה מסיק שאין טיסות. ודא גם שהתאריך עתידי ושקוד היעד תקין.\n` +
     `8. אם חסר מידע קריטי — הנח הנחה סבירה, בצע חיפוש, וציין בסוף מה הנחת וכדאי לאמת.\n\n` +
     `בסיום החזר תשובה סופית בעברית בפורמט הזה בדיוק (ללא markdown, ללא כוכביות). התחל ישירות במילה "סיכום:" — בלי שום הקדמה, פתיח או טקסט לפניה:\n\n` +
@@ -243,7 +395,8 @@ async function runVipAgent(
   // the agent runs out of time/turns before writing its final message. Used to
   // synthesize a real answer instead of falling through to the search-less
   // messages-api fallback (which always reports "not found").
-  const found: { route: string; date: string; price: number; airline: string; stops: number; depart?: string; arrive?: string }[] = [];
+  const found: Leg[] = [];
+  const mkOpts = (): TripOption[] => buildTripOptions(found);
   const synth = (): string => {
     if (found.length === 0) return "";
     const byPrice = [...found].sort((a, b) => a.price - b.price).slice(0, 3);
@@ -261,8 +414,8 @@ async function runVipAgent(
       if (Date.now() > deadline) {
         const a = synth();
         return a
-          ? { analysis: a, source: "vip-agent", cheapest }
-          : { analysis: "", source: "", cheapest, error: "agent: deadline before idle" };
+          ? { analysis: a, source: "vip-agent", cheapest, options: mkOpts() }
+          : { analysis: "", source: "", cheapest, options: mkOpts(), error: "agent: deadline before idle" };
       }
 
       const resp = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
@@ -283,7 +436,7 @@ async function runVipAgent(
       });
       const data = await resp.json();
       if (data.error) {
-        return { analysis: "", source: "", cheapest, error: `agent api: ${data.error.type || ""}: ${(data.error.message || "").slice(0, 200)}` };
+        return { analysis: "", source: "", cheapest, options: mkOpts(), error: `agent api: ${data.error.type || ""}: ${(data.error.message || "").slice(0, 200)}` };
       }
 
       messages.push({ role: "assistant", content: data.content });
@@ -291,18 +444,20 @@ async function runVipAgent(
 
       if (toolUses.length === 0) {
         const text = (data.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
-        if (text) return { analysis: text, source: "vip-agent", cheapest };
+        if (text) return { analysis: text, source: "vip-agent", cheapest, options: mkOpts() };
         const a = synth();
         return a
-          ? { analysis: a, source: "vip-agent", cheapest }
-          : { analysis: "", source: "", cheapest, error: "agent: empty final message" };
+          ? { analysis: a, source: "vip-agent", cheapest, options: mkOpts() }
+          : { analysis: "", source: "", cheapest, options: mkOpts(), error: "agent: empty final message" };
       }
 
       const results: any[] = [];
       for (const tu of toolUses) {
         const inp = tu.input || {};
         let out: any;
-        if (searches >= VIP_AGENT_MAX_SEARCHES) {
+        if (Date.now() > deadline) {
+          out = { error: "time budget reached — stop searching and answer with what you already have" };
+        } else if (searches >= VIP_AGENT_MAX_SEARCHES) {
           out = { error: "search budget exceeded — answer with what you already have" };
         } else if (!inp.from_iata || !inp.to_iata || !inp.date) {
           out = { error: "missing from_iata / to_iata / date" };
@@ -325,10 +480,12 @@ async function runVipAgent(
           }));
           const top = flights[0]?.price_usd;
           if (typeof top === "number" && (cheapest === null || top < cheapest)) cheapest = top;
-          const route = `${String(inp.from_iata).toUpperCase()}→${String(inp.to_iata).toUpperCase()}`;
+          const fromU = String(inp.from_iata).toUpperCase();
+          const toU = String(inp.to_iata).toUpperCase();
+          const route = `${fromU}→${toU}`;
           for (const f of flights) {
             if (typeof f.price_usd === "number") {
-              found.push({ route, date: String(inp.date), price: f.price_usd, airline: f.airline, stops: f.stops, depart: f.depart, arrive: f.arrive });
+              found.push({ route, from: fromU, to: toU, date: String(inp.date), price: f.price_usd, airline: f.airline, stops: f.stops, depart: f.depart, arrive: f.arrive });
             }
           }
           out = { count: flights.length, flights };
@@ -339,25 +496,168 @@ async function runVipAgent(
     }
     {
       const a = synth();
-      if (a) return { analysis: a, source: "vip-agent", cheapest };
+      if (a) return { analysis: a, source: "vip-agent", cheapest, options: mkOpts() };
     }
-    return { analysis: "", source: "", cheapest, error: "agent: max turns reached" };
+    return { analysis: "", source: "", cheapest, options: mkOpts(), error: "agent: max turns reached" };
   } catch (e) {
     logError("vip_agent", e);
-    return { analysis: "", source: "", cheapest, error: `agent: ${e instanceof Error ? e.message : String(e)}` };
+    return { analysis: "", source: "", cheapest, options: mkOpts(), error: `agent: ${e instanceof Error ? e.message : String(e)}` };
   }
+}
+
+// Param extraction tool — the model's only job is to turn the free-text request
+// into structured search params; the actual searching is done in code, in
+// parallel, which is both far faster (no multi-turn tool loop) and guarantees
+// round-trip coverage within the Edge time budget.
+const PARAM_TOOL = {
+  name: "set_params",
+  description: "החזר את פרמטרי החיפוש שחולצו מבקשת הלקוח",
+  input_schema: {
+    type: "object",
+    properties: {
+      origin_iata: { type: "string", description: "קוד IATA של שדה המוצא; TLV אם לא צוין" },
+      destinations: { type: "array", items: { type: "string" }, description: "קודי IATA של היעדים שהלקוח ציין (אחד או יותר)" },
+      month: { type: "integer", description: "חודש היציאה 1-12" },
+      year: { type: "integer", description: "שנת היציאה (4 ספרות)" },
+      trip_days: { type: "integer", description: "משך השהייה בימים; ל-'3-4 ימים' החזר 4; 0 אם כיוון אחד/לא צוין" },
+      one_way: { type: "boolean", description: "true אם הלקוח ביקש כיוון אחד בלבד" },
+      adults: { type: "integer", description: "מספר הנוסעים הבוגרים; 'זוג'=2; ברירת מחדל 1" },
+    },
+    required: ["destinations", "month"],
+  },
+};
+
+async function extractSearchParams(settings: any, notes: string): Promise<any | null> {
+  if (!settings.claude_key) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const sys =
+    `אתה מחלץ פרמטרים לחיפוש טיסות מתוך בקשה חופשית בעברית. היום ${today}.\n` +
+    `- המר שמות ערים לקודי IATA (אתונה=ATH, לונדון=LHR, רומא=FCO, בודפשט=BUD, פריז=CDG, ברצלונה=BCN, פראג=PRG, וינה=VIE, אמסטרדם=AMS, מדריד=MAD, ליסבון=LIS, ניו יורק=JFK). אם לא צוין מוצא — TLV.\n` +
+    `- month=1-12 מהחודש שהוזכר. year: אם לא צוין — אם אותו חודש כבר עבר השנה קח את השנה הבאה, אחרת את השנה הנוכחית. לעולם לא תאריך עבר.\n` +
+    `- trip_days = משך השהייה (ל"3-4 ימים" קח 4, ל"שבוע" 7). אם הלקוח ביקש כיוון אחד או לא רלוונטי — one_way=true.\n` +
+    `- קרא תמיד ל-set_params.`;
+  try {
+    const resp = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": settings.claude_key, "anthropic-version": "2023-06-01" },
+      timeoutMs: 15_000,
+      body: JSON.stringify({
+        model: settings.vip_model || VIP_AGENT_MODEL,
+        max_tokens: 400,
+        system: sys,
+        tools: [PARAM_TOOL],
+        tool_choice: { type: "tool", name: "set_params" },
+        messages: [{ role: "user", content: notes }],
+      }),
+    });
+    const data = await resp.json();
+    if (data.error) return null;
+    const tu = (data.content || []).find((b: any) => b.type === "tool_use");
+    return tu?.input || null;
+  } catch (e) {
+    logError("extract_params", e);
+    return null;
+  }
+}
+
+// Run all outbound+return searches for the extracted params in parallel.
+async function runStructuredSearch(
+  settings: any,
+  request: any,
+  p: any
+): Promise<{ options: TripOption[]; cheapest: number | null; found: Leg[]; pax: number; reqLine: string }> {
+  const origin = String(p.origin_iata || "TLV").toUpperCase();
+  const dests = [...new Set((p.destinations || []).map((d: any) => String(d).toUpperCase()))]
+    .filter((d: any) => isValidIATA(d)).slice(0, 3) as string[];
+  if (!dests.length) return { options: [], cheapest: null, found: [], pax: 1, reqLine: "" };
+
+  const month = Math.min(12, Math.max(1, Number(p.month) || new Date().getUTCMonth() + 1));
+  const tripDays = (p.one_way || !p.trip_days) ? 0 : Math.min(21, Math.max(1, Number(p.trip_days)));
+  const oneWay = !!p.one_way || tripDays === 0;
+  const pax = { adults: Number(p.adults) || request.adults || 1, children: request.children || 0 };
+  const paxCount = pax.adults + pax.children;
+
+  // Outbound candidate days spread across the month; keep only future dates,
+  // bumping the year forward until at least one candidate is in the future.
+  let year = Number(p.year) || new Date().getUTCFullYear();
+  const mk = (y: number) => [5, 12, 19, 26]
+    .map((d) => `${y}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`)
+    .filter((ds) => { const t = Date.parse(ds + "T00:00:00Z"); return !isNaN(t) && t > Date.now(); });
+  let candidates = mk(year);
+  if (!candidates.length) { year += 1; candidates = mk(year); }
+  if (!candidates.length) return { options: [], cheapest: null, found: [], pax: paxCount, reqLine: "" };
+
+  // A one-line restatement of what we understood, so the answer reads like an
+  // assistant that got the request (origin, destinations, length, month).
+  const MONTH_HE = ["", "ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];
+  const destsHe = dests.map(destHe);
+  const reqLine =
+    `עברנו על הבקשה שלך — ${paxCount > 1 ? `טיסה ל-${paxCount} נוסעים` : "טיסה"} ` +
+    `ל${destsHe.length > 1 ? `-${destsHe.join(" או ")}` : destsHe[0]}` +
+    `${oneWay ? " (כיוון אחד)" : tripDays ? `, ל-${tripDays} ימים` : ""}, ב${MONTH_HE[month]} ${year}.`;
+
+  const found: Leg[] = [];
+  const addLegs = async (from: string, to: string, date: string) => {
+    try {
+      const legs = await searchSerpApi(settings, pax, from, to, date);
+      for (const f of legs.slice(0, 6)) {
+        if (typeof f.price_usd === "number") {
+          found.push({ route: `${from}→${to}`, from, to, date, price: f.price_usd, airline: f.airline, stops: f.stops, depart: f.departure_time, arrive: f.arrival_time });
+        }
+      }
+    } catch (e) { logError("structured_search.leg", e, { from, to, date }); }
+  };
+
+  const tasks: Promise<void>[] = [];
+  for (const dest of dests) {
+    for (const od of candidates) {
+      tasks.push(addLegs(origin, dest, od));
+      if (!oneWay) {
+        const rd = new Date(Date.parse(od + "T00:00:00Z") + tripDays * 86400000).toISOString().slice(0, 10);
+        tasks.push(addLegs(dest, origin, rd));
+      }
+    }
+  }
+  await Promise.all(tasks);
+
+  let cheapest: number | null = null;
+  for (const f of found) if (cheapest === null || f.price < cheapest) cheapest = f.price;
+  return { options: buildTripOptions(found), cheapest, found, pax: paxCount, reqLine };
 }
 
 async function runVipAnalysis(
   settings: any,
   userPrompt: string,
   request: any
-): Promise<{ analysis: string; source: string; cheapest?: number | null; error?: string }> {
+): Promise<{ analysis: string; source: string; cheapest?: number | null; options?: TripOption[]; pax?: number; reqLine?: string; error?: string }> {
   let lastError: string | undefined;
 
-  // ---- Primary: autonomous agent that actually searches and answers ----
+  // ---- Primary: param extraction + parallel structured search ----
+  // Fast and reliable: one model call to extract params, then all outbound+return
+  // searches run concurrently in code and are assembled into round-trip options.
+  try {
+    const p = await extractSearchParams(settings, request.notes || userPrompt);
+    if (p && (p.destinations || []).length) {
+      const st = await runStructuredSearch(settings, request, p);
+      if (st.options.length) {
+        return { analysis: buildFull(st.options, st.pax, st.reqLine), source: "structured", cheapest: st.cheapest, options: st.options, pax: st.pax, reqLine: st.reqLine };
+      }
+      if (st.cheapest != null) {
+        return { analysis: `סיכום:\nמצאנו טיסות מתאימות — החל מ-$${st.cheapest}.`, source: "structured", cheapest: st.cheapest, options: [], pax: st.pax, reqLine: st.reqLine };
+      }
+    }
+  } catch (e) {
+    logError("structured_primary", e);
+  }
+
+  // ---- Fallback: autonomous agent that drives the searches itself ----
   const agent = await runVipAgent(settings, request, userPrompt);
-  if (agent.analysis) return { analysis: agent.analysis, source: agent.source, cheapest: agent.cheapest };
+  // Structured round-trip options are the customer-facing source of truth when
+  // present; agent.analysis (prose) is kept only for the admin/debug record.
+  if (agent.options.length) {
+    return { analysis: agent.analysis, source: agent.source, cheapest: agent.cheapest, options: agent.options };
+  }
+  if (agent.analysis) return { analysis: agent.analysis, source: agent.source, cheapest: agent.cheapest, options: [] };
   // Backstop: the agent found real prices but produced no text — never discard a
   // real price by falling through to the search-less messages-api fallback.
   if (agent.cheapest != null) {
@@ -365,6 +665,7 @@ async function runVipAnalysis(
       analysis: `סיכום:\nמצאנו טיסות מתאימות — החל מ-$${agent.cheapest}.`,
       source: "vip-agent",
       cheapest: agent.cheapest,
+      options: [],
     };
   }
   lastError = agent.error;
@@ -1284,24 +1585,31 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
     (request.email ? `\nאימייל: ${request.email}` : "") +
     `\n\nנתח לפי הפורמט המוגדר.`;
 
-  const { analysis, source, cheapest, error: aiError } = await runVipAnalysis(settings, userPrompt, request);
+  const { analysis, source, cheapest, options = [], pax = (request.adults || 1), reqLine = "", error: aiError } = await runVipAnalysis(settings, userPrompt, request);
 
-  const taskMatch = analysis.match(/משימות לסוכן:\s*\n([\s\S]*?)(?:\n\n|מידע חסר|$)/);
+  const taskMatch = (analysis || "").match(/משימות לסוכן:\s*\n([\s\S]*?)(?:\n\n|מידע חסר|$)/);
   const aiTasks = taskMatch
     ? taskMatch[1].split("\n").filter((l) => l.trim().match(/^\d+\./)).map((l) => l.trim())
     : [];
 
-  const teaser =
-    (auto ? `🔎 *הצעה שמצאנו עבורך*\n\n` : `👑 *בקשת VIP — הצעה מותאמת אישית*\n\n`) +
-    `📝 *הבקשה שלך:*\n${vipNotes}\n\n` +
-    (cheapest
-      ? `✅ מצאנו עבורך טיסות מתאימות — החל מ-*$${cheapest}*.\n`
-      : (auto ? `✅ מצאנו עבורך אפשרויות מתאימות.\n` : `סוכן אישי בדק את הבקשה שלך ואישר אותה.\n`)) +
-    `לאחר התשלום נשלח לך את כל הפרטים והמלצות הטיסה המלאות.`;
+  // Structured round-trip options are the customer-facing answer. When we have
+  // them, the "price" we quote and gate on is the cheapest round-trip total.
+  const hasOptions = options.length > 0;
+  const bestPrice: number | null = hasOptions ? Math.round(options[0].total) : (cheapest ?? null);
 
-  const full = analysis
-    ? (auto ? `\n🔎 *הפרטים המלאים:*\n${analysis}\n` : `\n👑 *ניתוח מותאם אישית:*\n${analysis}\n`)
-    : `\n⚠️ סוכן אישי ייצור איתך קשר עם הפרטים המלאים.\n`;
+  // Pre-payment teaser: day-of-week + estimated price only (no exact date /
+  // airline / service fee). Post-payment full: exact dates, airline, times.
+  const teaser = hasOptions
+    ? buildTeaser(options, pax, reqLine)
+    : (cheapest
+        ? `מצאנו עבורך טיסות מתאימות — החל מ-$${cheapest}.\nאחרי התשלום נשלח לך את כל הפרטים והמלצות הטיסה המלאות.`
+        : (auto
+            ? `מצאנו עבורך אפשרויות מתאימות.\nאחרי התשלום נשלח לך את כל הפרטים המלאים.`
+            : `סוכן אישי בדק את הבקשה שלך ואישר אותה.\nאחרי התשלום נשלח לך את כל הפרטים המלאים.`));
+
+  const full = hasOptions
+    ? buildFull(options, pax, reqLine)
+    : (analysis || `סוכן אישי ייצור איתך קשר עם הפרטים המלאים.`);
 
   const aiResponse = {
     type: kind,
@@ -1310,7 +1618,8 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
     ai_source: source,
     ai_error: aiError || null,
     ai_tasks: aiTasks,
-    ai_cheapest_usd: cheapest ?? null,
+    ai_cheapest_usd: bestPrice,
+    ai_options: options,
     admin_summary: `${auto ? "🔎 *בקשה אוטומטית*" : "👑 *בקשת VIP*"}\n\n${vipNotes}`,
     customer_teaser: teaser,
     customer_full: full,
@@ -1319,7 +1628,7 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
 
   // ===== AUTO path: no human. Charge only if something was found. =====
   if (auto) {
-    if (!cheapest) {
+    if (bestPrice == null) {
       await sb.from("requests").update({
         status: "not_found",
         cheapest_found: null,
@@ -1341,7 +1650,7 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
 
     await sb.from("requests").update({
       status: "found",
-      cheapest_found: cheapest,
+      cheapest_found: bestPrice,
       admin_notes: aiError ? `AI error: ${aiError}` : null,
       ai_response: aiResponse,
     }).eq("id", request.id);
@@ -1351,7 +1660,7 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
 
     if (settings.admin_email) {
       await sendNotice(settings, settings.admin_email, "🔎 בקשה אוטומטית — הצעה נשלחה ללקוח",
-        `🔎 *בקשה אוטומטית — טיזר+תשלום נשלחו ללקוח*\n👤 ${request.name} (${request.whatsapp})\n💵 מ-$${cheapest}\n📋 ${request.id}\n_צייד טיסות ✈️_`);
+        `🔎 *בקשה אוטומטית — טיזר+תשלום נשלחו ללקוח*\n👤 ${request.name} (${request.whatsapp})\n💵 מ-$${bestPrice}\n📋 ${request.id}\n_צייד טיסות ✈️_`);
     }
     return jsonResponse({ success: true, status: "awaiting_payment", type: "auto", ai_source: source });
   }
@@ -1359,7 +1668,7 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
   // ===== PERSONAL (VIP) path: existing behavior — ack + admin approval link. =====
   await sb.from("requests").update({
     status: "found",
-    cheapest_found: cheapest ?? null,
+    cheapest_found: bestPrice,
     admin_notes: aiError ? `AI error: ${aiError}` : null,
     ai_response: aiResponse,
   }).eq("id", request.id);

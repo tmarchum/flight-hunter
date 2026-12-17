@@ -340,12 +340,11 @@ export function flightEmail(
       };
     case "offer":
       return {
-        subject: "מצאנו עבורך הצעה מתאימה — צייד טיסות ✈️",
+        subject: "מצאנו עבורך טיסות מתאימות — צייד טיסות ✈️",
         html: emailWrap(
           `<p>שלום ${name} 👋</p>` +
-            `<p>מצאנו הצעה מתאימה לבקשתך${v.summary ? ` ("${esc(v.summary)}")` : ""}, החל מ-<strong>${esc(v.price || "")}</strong>.</p>` +
-            `<p>לקבלת כל פרטי הטיסה, לחצ/י על הכפתור לתשלום מאובטח:</p>` +
-            `<p style="text-align:center;margin:28px 0;"><a href="${esc(v.payUrl || "#")}" style="background:#0b5fff;color:#ffffff;text-decoration:none;padding:14px 34px;border-radius:8px;font-weight:bold;display:inline-block;">💳 לתשלום וקבלת הפרטים</a></p>` +
+            `<div style="margin:14px 0;line-height:1.7;">${nl2br(v.details || "מצאנו עבורך טיסות מתאימות לבקשתך.")}</div>` +
+            `<p style="text-align:center;margin:28px 0;"><a href="${esc(v.payUrl || "#")}" style="background:#0b5fff;color:#ffffff;text-decoration:none;padding:14px 34px;border-radius:8px;font-weight:bold;display:inline-block;">💳 לתשלום וקבלת הפרטים המלאים</a></p>` +
             `<p style="font-size:13px;color:#888;">אם הכפתור לא עובד, העתק/י את הקישור לדפדפן:<br>${esc(v.payUrl || "")}</p>`
         ),
       };
