@@ -129,6 +129,11 @@
     @keyframes countUp{from{opacity:0;transform:scale(.8)}to{opacity:1;transform:scale(1)}}
     @keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
     @keyframes planeMove{0%{transform:translateX(60px) rotate(-5deg)}50%{transform:translateX(-60px) rotate(5deg)}100%{transform:translateX(60px) rotate(-5deg)}}
+    @keyframes fhspin{to{transform:rotate(360deg)}}
+    #fh-splash{position:fixed;inset:0;z-index:99999;background:#0a0a0f;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:'Heebo',system-ui,sans-serif}
+    #fh-splash .fh-logo{font-size:52px;animation:float 3s ease-in-out infinite;filter:drop-shadow(0 0 24px #f5a62350)}
+    #fh-splash .fh-name{font-size:22px;font-weight:900;color:#e5e7eb;letter-spacing:.5px}
+    #fh-splash .fh-ring{width:32px;height:32px;border:3px solid #1e1e2e;border-top-color:#f5a623;border-radius:50%;animation:fhspin .8s linear infinite}
 
     .hero-bg{position:relative;overflow:hidden}
     .hero-bg::before{content:'';position:absolute;top:-50%;left:-50%;width:200%;height:200%;background:radial-gradient(ellipse at 30% 20%,#f5a62308 0%,transparent 50%),radial-gradient(ellipse at 70% 80%,#3b82f608 0%,transparent 50%);animation:heroGlow 8s ease infinite;background-size:200% 200%;pointer-events:none}
@@ -149,6 +154,14 @@
 </head>
 <body>
 <div id="root">
+  <!-- Branded splash: covers the SEO text below while the in-browser JSX compiles.
+       React replaces all of #root on mount, so this vanishes automatically. The
+       <main> stays in the DOM for crawlers; it is only visually covered. -->
+  <div id="fh-splash" aria-hidden="true">
+    <div class="fh-logo">✈️</div>
+    <div class="fh-name">צייד טיסות</div>
+    <div class="fh-ring"></div>
+  </div>
   <main style="max-width:760px;margin:0 auto;padding:40px 20px;font-family:Heebo,system-ui,sans-serif;color:#e5e7eb;background:#0a0a0f">
     <h1>צייד טיסות — מצאתם מחיר לטיסה? נמצא לכם זול יותר</h1>
     <p>כלי AI יחד עם ניסיון של סוכני נסיעות מומחים מוצאים לכם את המחיר הטוב ביותר לטיסה הבאה. לא הצלחנו — לא משלמים.</p>
@@ -474,58 +487,34 @@ const Landing = ({go, openIntake, price='249', vipPrice='299'}) => (
       </div>
     </div>
 
-    {/* SERVICE CARDS */}
-    <div style={{maxWidth:1200,margin:'0 auto',padding:'0 16px 64px',display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(280px,1fr))',gap:20}}>
-      <div className="card landing-card" style={{padding:'32px 28px',cursor:'pointer',border:'2px solid #1e1e2e',position:'relative'}} onClick={()=>go('beat')}>
-        <div style={{position:'absolute',top:16,left:16,background:'#22c55e15',color:'#22c55e',padding:'4px 12px',borderRadius:20,fontSize:11,fontWeight:700,border:'1px solid #22c55e30'}}>ללא סיכון</div>
-        <div style={{fontSize:40,marginBottom:12,marginTop:8}}>🎯</div>
-        <h2 style={{fontSize:22,fontWeight:900,margin:'0 0 4px'}}>הכה את המחיר</h2>
-        <div style={{margin:'8px 0 12px',background:'linear-gradient(135deg,#f5a62320,#f5a62308)',borderRadius:14,padding:'14px 18px',border:'1px solid #f5a62330'}}>
-          <div style={{fontSize:42,fontWeight:900,lineHeight:1}}><span className="shimmer-text">₪{price}</span></div>
-          <div style={{fontSize:13,color:'#9ca3af',marginTop:4}}>רק אם הצלחנו</div>
-        </div>
-        <p style={{color:'#9ca3af',margin:'0 0 16px',fontSize:14,lineHeight:1.6}}>מצאת מחיר? שלח לנו ואנחנו נמצא זול יותר.</p>
-        {['ללא תשלום מראש','AI + סוכנים מומחים','תוצאות תוך שעה'].map(t=><div key={t} style={{display:'flex',alignItems:'center',gap:8,fontSize:13,marginBottom:8}}><span style={{color:'#22c55e',fontSize:14}}>✓</span><span>{t}</span></div>)}
-        <button className="btn btn-p" style={{marginTop:16,padding:'12px 20px',fontSize:15}}>הכה את המחיר</button>
-      </div>
-
-      <div className="card landing-card" style={{padding:'32px 28px',cursor:'pointer',border:'2px solid #f5a62350',position:'relative',boxShadow:'0 0 40px #f5a62310'}} onClick={()=>go('research')}>
+    {/* SERVICE CARDS — two options, matching the hero + intake form.
+        The auto search covers all three legacy capabilities (beat-the-price /
+        research report / where's-cheapest) in one free-text request. */}
+    <div style={{maxWidth:760,margin:'0 auto',padding:'0 16px 64px',display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(300px,1fr))',gap:20}}>
+      <div className="card landing-card" style={{padding:'32px 28px',cursor:'pointer',border:'2px solid #f5a62350',position:'relative',boxShadow:'0 0 40px #f5a62310'}} onClick={()=>openIntake?openIntake('auto'):go('intake')}>
         <div style={{position:'absolute',top:16,left:16,background:'#f5a62315',color:'#f5a623',padding:'4px 12px',borderRadius:20,fontSize:11,fontWeight:700,border:'1px solid #f5a62340'}}>הכי פופולרי</div>
-        <div style={{fontSize:40,marginBottom:12,marginTop:8}}>📊</div>
-        <h2 style={{fontSize:22,fontWeight:900,margin:'0 0 4px'}}>דוח מחקר טיסות</h2>
+        <div style={{fontSize:40,marginBottom:12,marginTop:8}}>🔎</div>
+        <h2 style={{fontSize:22,fontWeight:900,margin:'0 0 4px'}}>חיפוש אוטומטי</h2>
         <div style={{margin:'8px 0 12px',background:'linear-gradient(135deg,#f5a62320,#f5a62308)',borderRadius:14,padding:'14px 18px',border:'1px solid #f5a62330'}}>
           <div style={{fontSize:42,fontWeight:900,lineHeight:1}}><span className="shimmer-text">₪{price}</span></div>
           <div style={{fontSize:13,color:'#9ca3af',marginTop:4}}>רק אם הצלחנו</div>
         </div>
-        <p style={{color:'#9ca3af',margin:'0 0 16px',fontSize:14,lineHeight:1.6}}>דוח מקצועי עם 5 הדילים הכי טובים והמלצה אישית.</p>
-        {['5 דילים מדורגים','המלצה אישית','AI + ניסיון אנושי'].map(t=><div key={t} style={{display:'flex',alignItems:'center',gap:8,fontSize:13,marginBottom:8}}><span style={{color:'#22c55e',fontSize:14}}>✓</span><span>{t}</span></div>)}
-        <button className="btn btn-p" style={{marginTop:16,padding:'12px 20px',fontSize:15}}>דוח מחקר</button>
+        <p style={{color:'#9ca3af',margin:'0 0 16px',fontSize:14,lineHeight:1.6}}>כתבו מה אתם מחפשים — הסוכן החכם סורק עשרות מקורות ומוצא את ההצעה הכי טובה.</p>
+        {['מצאתם מחיר? נכה אותו','דוח 5 הדילים הטובים ביותר','לא משנה לאן — נמצא לאן הכי זול'].map(t=><div key={t} style={{display:'flex',alignItems:'center',gap:8,fontSize:13,marginBottom:8}}><span style={{color:'#22c55e',fontSize:14}}>✓</span><span>{t}</span></div>)}
+        <button className="btn btn-p" style={{marginTop:16,padding:'12px 20px',fontSize:15}}>🔎 חיפוש אוטומטי</button>
       </div>
 
-      <div className="card landing-card" style={{padding:'32px 28px',cursor:'pointer',border:'2px solid #8b5cf650',position:'relative',boxShadow:'0 0 40px #8b5cf610'}} onClick={()=>go('vip')}>
+      <div className="card landing-card" style={{padding:'32px 28px',cursor:'pointer',border:'2px solid #8b5cf650',position:'relative',boxShadow:'0 0 40px #8b5cf610'}} onClick={()=>openIntake?openIntake('personal'):go('intake')}>
         <div style={{position:'absolute',top:16,left:16,background:'#8b5cf615',color:'#8b5cf6',padding:'4px 12px',borderRadius:20,fontSize:11,fontWeight:700,border:'1px solid #8b5cf640'}}>VIP</div>
         <div style={{fontSize:40,marginBottom:12,marginTop:8}}>👑</div>
-        <h2 style={{fontSize:22,fontWeight:900,margin:'0 0 4px'}}>טיפול VIP אישי</h2>
+        <h2 style={{fontSize:22,fontWeight:900,margin:'0 0 4px'}}>טיפול אישי</h2>
         <div style={{margin:'8px 0 12px',background:'linear-gradient(135deg,#8b5cf620,#8b5cf608)',borderRadius:14,padding:'14px 18px',border:'1px solid #8b5cf630'}}>
           <div style={{fontSize:42,fontWeight:900,lineHeight:1}}><span style={{background:'linear-gradient(90deg,#8b5cf6,#c084fc,#8b5cf6)',backgroundSize:'200% auto',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text',animation:'shimmer 3s linear infinite'}}>₪{vipPrice}</span></div>
           <div style={{fontSize:13,color:'#9ca3af',marginTop:4}}>סוכן אנושי אישי</div>
         </div>
-        <p style={{color:'#9ca3af',margin:'0 0 16px',fontSize:14,lineHeight:1.6}}>בקשה חופשית — סוכן אישי מטפל בכל דבר שצריך.</p>
+        <p style={{color:'#9ca3af',margin:'0 0 16px',fontSize:14,lineHeight:1.6}}>בקשה חופשית או מורכבת — תומר מטפל בה אישית מההתחלה ועד הסוף.</p>
         {['סוכן אנושי צמוד','בקשות מורכבות','טיפול פרטני מלא'].map(t=><div key={t} style={{display:'flex',alignItems:'center',gap:8,fontSize:13,marginBottom:8}}><span style={{color:'#8b5cf6',fontSize:14}}>✓</span><span>{t}</span></div>)}
-        <button className="btn" style={{marginTop:16,padding:'12px 20px',fontSize:15,background:'linear-gradient(135deg,#8b5cf6,#7c3aed)',color:'#fff',width:'100%',boxShadow:'0 4px 20px #8b5cf640'}}>טיפול VIP</button>
-      </div>
-
-      <div className="card landing-card" style={{padding:'32px 28px',cursor:'pointer',border:'2px solid #06b6d450',position:'relative',boxShadow:'0 0 40px #06b6d410'}} onClick={()=>go('explore')}>
-        <div style={{position:'absolute',top:16,left:16,background:'#06b6d415',color:'#06b6d4',padding:'4px 12px',borderRadius:20,fontSize:11,fontWeight:700,border:'1px solid #06b6d440'}}>חדש</div>
-        <div style={{fontSize:40,marginBottom:12,marginTop:8}}>🌍</div>
-        <h2 style={{fontSize:22,fontWeight:900,margin:'0 0 4px'}}>לאן שהכי זול</h2>
-        <div style={{margin:'8px 0 12px',background:'linear-gradient(135deg,#06b6d420,#06b6d408)',borderRadius:14,padding:'14px 18px',border:'1px solid #06b6d430'}}>
-          <div style={{fontSize:42,fontWeight:900,lineHeight:1}}><span style={{background:'linear-gradient(90deg,#06b6d4,#67e8f9,#06b6d4)',backgroundSize:'200% auto',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text',animation:'shimmer 3s linear infinite'}}>₪{price}</span></div>
-          <div style={{fontSize:13,color:'#9ca3af',marginTop:4}}>רק אם הצלחנו</div>
-        </div>
-        <p style={{color:'#9ca3af',margin:'0 0 16px',fontSize:14,lineHeight:1.6}}>לא משנה לאן — רק תאריך ושעה. נמצא את היעדים הכי זולים.</p>
-        {['סריקת עשרות יעדים','סינון לפי שעת המראה','6 יעדים מדורגים'].map(t=><div key={t} style={{display:'flex',alignItems:'center',gap:8,fontSize:13,marginBottom:8}}><span style={{color:'#06b6d4',fontSize:14}}>✓</span><span>{t}</span></div>)}
-        <button className="btn" style={{marginTop:16,padding:'12px 20px',fontSize:15,background:'linear-gradient(135deg,#06b6d4,#0891b2)',color:'#fff',width:'100%',boxShadow:'0 4px 20px #06b6d440'}}>לאן שהכי זול</button>
+        <button className="btn" style={{marginTop:16,padding:'12px 20px',fontSize:15,background:'linear-gradient(135deg,#8b5cf6,#7c3aed)',color:'#fff',width:'100%',boxShadow:'0 4px 20px #8b5cf640'}}>👑 טיפול אישי</button>
       </div>
     </div>
 
@@ -1529,6 +1518,29 @@ const IntakeForm = ({go, initialMode='auto', price='249', vipPrice='299'}) => {
   const [f, setF] = useState({name:'',whatsapp:'',email:'',request_text:''});
   const u = (k,v) => setF(p=>({...p,[k]:v}));
 
+  // ===== Voice input (Web Speech API, he-IL) — speak instead of type =====
+  const [recording, setRecording] = useState(false);
+  const SR = (typeof window!=='undefined') && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  const recRef = React.useRef(null);
+  const baseRef = React.useRef('');
+  const toggleRec = () => {
+    if (!SR) return;
+    if (recording) { try{ recRef.current && recRef.current.stop(); }catch(e){} return; }
+    const rec = new SR();
+    rec.lang='he-IL'; rec.continuous=true; rec.interimResults=true;
+    baseRef.current = f.request_text ? (f.request_text.trim()+' ') : '';
+    rec.onresult = (ev)=>{
+      let done='', interim='';
+      for(let i=0;i<ev.results.length;i++){ const r=ev.results[i]; if(r.isFinal) done+=r[0].transcript; else interim+=r[0].transcript; }
+      u('request_text', (baseRef.current + done + interim).replace(/\s+/g,' ').trimStart());
+    };
+    rec.onerror = (e)=>{ setRecording(false); if(e.error==='not-allowed'||e.error==='service-not-allowed') alert('לא ניתנה גישה למיקרופון. אפשר להקליד במקום.'); };
+    rec.onend = ()=>{ setRecording(false); recRef.current=null; };
+    recRef.current = rec;
+    try{ rec.start(); setRecording(true); }catch(e){ setRecording(false); }
+  };
+  useEffect(()=>()=>{ try{ recRef.current && recRef.current.stop(); }catch(e){} },[]);
+
   useEffect(()=>{
     const n=localStorage.getItem('fh_name')||'';
     const p=localStorage.getItem('fh_phone')||'';
@@ -1627,6 +1639,16 @@ const IntakeForm = ({go, initialMode='auto', price='249', vipPrice='299'}) => {
             כתבו חופשי — ככל שתפרטו יותר, נדייק יותר. כדאי לציין: <b style={{color:'#e5e7eb'}}>מאיפה, לאן, מתי</b> (תאריך מדויק או חודש), <b style={{color:'#e5e7eb'}}>כמה ימים, כמה נוסעים ותקציב</b>.<br/>
             גמישים בתאריך? כתבו חודש ("במהלך ספטמבר") ונבדוק כמה תאריכים ונמצא את הזול ביותר.
           </div>
+          {SR && (
+            <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:8}}>
+              <button type="button" onClick={toggleRec}
+                style={{display:'inline-flex',alignItems:'center',gap:7,padding:'8px 14px',borderRadius:999,cursor:'pointer',fontFamily:'Heebo',fontSize:13.5,fontWeight:700,transition:'all .2s',
+                  border:'1px solid '+(recording?'#ef4444':'#2a3344'), background:recording?'#ef444418':'#13131a', color:recording?'#f87171':'#cbd5e1'}}>
+                {recording ? '⏹️ עצרו הקלטה' : '🎤 הקליטו במקום להקליד'}
+              </button>
+              {recording && <span style={{fontSize:12.5,color:'#f87171',display:'inline-flex',alignItems:'center',gap:6}}><span style={{width:9,height:9,borderRadius:'50%',background:'#ef4444',animation:'pulse 1s ease-in-out infinite'}}/>מקליט… דברו עכשיו</span>}
+            </div>
+          )}
           <textarea rows={5} placeholder={'לדוגמה: זוג מתל אביב לרומא או בודפשט, 3–4 ימים במהלך ספטמבר, מעדיפים ישיר, עד $200 לאדם'} value={f.request_text} onChange={e=>u('request_text',e.target.value)} style={{resize:'vertical',minHeight:110}}/>
         </div>
 
