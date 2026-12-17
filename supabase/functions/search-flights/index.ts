@@ -822,7 +822,12 @@ async function runStructuredSearch(
       }
     }
   }
-  const options = finalizeOptions(opts);
+  // Prefer options whose outbound is inside the requested in-month window. The
+  // out-of-window dates we added for timeout-robustness are a fallback ONLY — never
+  // let a cheaper out-of-window trip override the window the customer actually asked
+  // for when an in-window trip exists.
+  const inWinOpts = opts.filter((o) => inWin(o.outDate));
+  const options = finalizeOptions(inWinOpts.length ? inWinOpts : opts);
   // Couldn't build a trip that matches what they asked → not-found (no charge)
   // rather than quoting a wrong trip.
   if (!options.length) cheapest = null;
