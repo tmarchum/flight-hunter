@@ -407,7 +407,7 @@ const fmtDate = d => d ? new Date(d).toLocaleDateString('he-IL') : '—';
 const fmtDateTime = d => d ? new Date(d).toLocaleString('he-IL') : '—';
 
 // ============ LANDING PAGE ============
-const Landing = ({go, price='249', vipPrice='299'}) => (
+const Landing = ({go, openIntake, price='249', vipPrice='299'}) => (
   <div className="hero-bg" style={{minHeight:'100vh'}}>
     {/* NAV */}
     <nav style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'18px 28px',position:'relative',zIndex:10}}>
@@ -431,11 +431,9 @@ const Landing = ({go, price='249', vipPrice='299'}) => (
       </p>
 
       {/* CTA BUTTONS */}
-      <div style={{display:'flex',gap:12,justifyContent:'center',flexWrap:'wrap',maxWidth:600,margin:'0 auto 56px'}}>
-        <button className="btn btn-p" onClick={()=>go('beat')} style={{width:'auto',padding:'14px 28px',fontSize:15,borderRadius:14}}>🎯 הכה את המחיר</button>
-        <button className="btn btn-o" onClick={()=>go('research')} style={{width:'auto',padding:'14px 28px',fontSize:15,borderRadius:14}}>📊 דוח מחקר</button>
-        <button className="btn" onClick={()=>go('explore')} style={{width:'auto',padding:'14px 28px',fontSize:15,borderRadius:14,background:'linear-gradient(135deg,#06b6d4,#0891b2)',color:'#fff',border:'none'}}>🌍 לאן שהכי זול</button>
-        <button className="btn" onClick={()=>go('vip')} style={{width:'auto',padding:'14px 28px',fontSize:15,borderRadius:14,background:'linear-gradient(135deg,#8b5cf6,#7c3aed)',color:'#fff',border:'none'}}>👑 VIP אישי</button>
+      <div style={{display:'flex',gap:14,justifyContent:'center',flexWrap:'wrap',maxWidth:600,margin:'0 auto 56px'}}>
+        <button className="btn btn-p" onClick={()=>openIntake?openIntake('auto'):go('intake')} style={{width:'auto',padding:'16px 32px',fontSize:16,borderRadius:14}}>🔎 חיפוש אוטומטי · ₪{price}</button>
+        <button className="btn" onClick={()=>openIntake?openIntake('personal'):go('intake')} style={{width:'auto',padding:'16px 32px',fontSize:16,borderRadius:14,background:'linear-gradient(135deg,#8b5cf6,#7c3aed)',color:'#fff',border:'none'}}>👑 טיפול אישי · ₪{vipPrice}</button>
       </div>
     </div>
 
@@ -1523,10 +1521,10 @@ const PaymentSuccess = ({go}) => {
 // customer); "אישי" => type='vip' (Tomer handles personally). Both: free text in notes,
 // then teaser → charge → full via the existing requests/SUMIT/handle-payment machinery.
 // WhatsApp is only the comms medium (Meta/אות). Nothing publishes flight details pre-payment.
-const IntakeForm = ({go, price='249', vipPrice='299'}) => {
+const IntakeForm = ({go, initialMode='auto', price='249', vipPrice='299'}) => {
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
-  const [mode, setMode] = useState('auto'); // 'auto' | 'personal'
+  const [mode, setMode] = useState(initialMode); // 'auto' | 'personal'
   const [f, setF] = useState({name:'',whatsapp:'',email:'',request_text:''});
   const u = (k,v) => setF(p=>({...p,[k]:v}));
 
@@ -1651,13 +1649,15 @@ const App = () => {
   const params = new URLSearchParams(window.location.search);
   const initialPage = ['payment-success','admin','intake'].includes(params.get('page')) ? params.get('page') : 'home';
   const [page, setPage] = useState(initialPage);
+  const [intakeMode, setIntakeMode] = useState('auto');
+  const openIntake = (m='auto') => { setIntakeMode(m); setPage('intake'); };
   const [globalSettings, setGlobalSettings] = useState({});
   useEffect(()=>{ DB.getPublicSettings().then(setGlobalSettings); },[]);
   const price = globalSettings.service_price || '249';
   const vipPrice = globalSettings.vip_price || '299';
   const pages = {
-    home: <Landing go={setPage} price={price} vipPrice={vipPrice}/>,
-    intake: <IntakeForm go={setPage} price={price} vipPrice={vipPrice}/>,
+    home: <Landing go={setPage} openIntake={openIntake} price={price} vipPrice={vipPrice}/>,
+    intake: <IntakeForm go={setPage} initialMode={intakeMode} price={price} vipPrice={vipPrice}/>,
     beat: <FlightForm type="beat" go={setPage} price={price}/>,
     research: <FlightForm type="research" go={setPage} price={price}/>,
     vip: <VipForm go={setPage} vipPrice={vipPrice}/>,
