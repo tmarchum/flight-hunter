@@ -323,6 +323,42 @@ function emailWrap(bodyHtml: string): string {
 const quoteBox = (s: string) =>
   `<div style="background:#f4f6f8;border-right:3px solid #0b5fff;padding:12px 16px;margin:14px 0;border-radius:6px;color:#333;">${nl2br(s)}</div>`;
 
+// Render the flight details/teaser text (which uses ✈️/🛫/🛬/💰/•/📌/💡 markers)
+// as styled HTML: each ✈️ option becomes a bordered card, legs are bold with a
+// muted times line, and the 💰 price is a green badge. Falls back gracefully for
+// any plain line. Keeps the email readable instead of a wall of monospace text.
+function detailsHtml(s: string): string {
+  const lines = esc(s || "").split("\n");
+  let html = "";
+  let inCard = false;
+  const closeCard = () => { if (inCard) { html += "</div>"; inCard = false; } };
+  for (const raw of lines) {
+    const txt = raw.trim();
+    if (!txt) { html += `<div style="height:6px;"></div>`; continue; }
+    if (txt.startsWith("✈️")) {
+      closeCard();
+      html += `<div style="margin:16px 0 0;padding:14px 16px;background:#f6f9ff;border:1px solid #e3ecff;border-radius:10px;">`;
+      inCard = true;
+      html += `<div style="font-weight:bold;font-size:17px;color:#0b5fff;margin-bottom:8px;">${txt}</div>`;
+    } else if (txt.startsWith("🛫") || txt.startsWith("🛬")) {
+      html += `<div style="margin:8px 0 2px;font-weight:600;color:#1a1a1a;">${txt}</div>`;
+    } else if (txt.startsWith("המראה")) {
+      html += `<div style="margin:0 0 2px;color:#555;font-size:14px;">🕐 ${txt}</div>`;
+    } else if (txt.startsWith("💰")) {
+      html += `<div style="margin:10px 0 2px;display:inline-block;background:#e9f8ef;color:#0a7d33;font-weight:bold;font-size:16px;padding:6px 12px;border-radius:8px;">${txt}</div>`;
+    } else if (txt.startsWith("•")) {
+      html += `<div style="margin:3px 0;padding-right:8px;color:#333;">${txt}</div>`;
+    } else if (txt.startsWith("📌") || txt.startsWith("💡")) {
+      closeCard();
+      html += `<div style="margin:16px 0 4px;font-weight:600;color:#444;">${txt}</div>`;
+    } else {
+      html += `<div style="margin:2px 0;color:#333;line-height:1.7;">${txt}</div>`;
+    }
+  }
+  closeCard();
+  return html;
+}
+
 /** Map a funnel message to a branded HTML email (subject + body). */
 export function flightEmail(
   kind: FlightMsgKind,
@@ -343,7 +379,7 @@ export function flightEmail(
         subject: "מצאנו עבורך טיסות מתאימות — צייד טיסות ✈️",
         html: emailWrap(
           `<p>שלום ${name} 👋</p>` +
-            `<div style="margin:14px 0;line-height:1.7;">${nl2br(v.details || "מצאנו עבורך טיסות מתאימות לבקשתך.")}</div>` +
+            `<div style="margin:14px 0;">${detailsHtml(v.details || "מצאנו עבורך טיסות מתאימות לבקשתך.")}</div>` +
             `<p style="text-align:center;margin:28px 0;"><a href="${esc(v.payUrl || "#")}" style="background:#0b5fff;color:#ffffff;text-decoration:none;padding:14px 34px;border-radius:8px;font-weight:bold;display:inline-block;">💳 לתשלום וקבלת הפרטים המלאים</a></p>` +
             `<p style="font-size:13px;color:#888;">אם הכפתור לא עובד, העתק/י את הקישור לדפדפן:<br>${esc(v.payUrl || "")}</p>`
         ),
@@ -352,7 +388,8 @@ export function flightEmail(
       return {
         subject: "התשלום התקבל — הפרטים המלאים שלך ✈️",
         html: emailWrap(
-          `<p>שלום ${name} 🎉</p><p>התשלום התקבל, תודה רבה! הנה הפרטים המלאים:</p>${quoteBox(v.details || "הפרטים המלאים יישלחו אליך בהקדם.")}` +
+          `<p>שלום ${name} 🎉</p><p>התשלום התקבל, תודה רבה! הנה הפרטים המלאים:</p>` +
+            `<div style="margin:14px 0;">${detailsHtml(v.details || "הפרטים המלאים יישלחו אליך בהקדם.")}</div>` +
             `<p>שאלות? פשוט השב/י למייל הזה 😊</p>`
         ),
       };

@@ -360,7 +360,10 @@ function optFromLegs(dest: string, o: Leg, r: Leg | null): TripOption {
 
 // Price from the flight search is the total for the whole party, so the label
 // must say so (never "per person") to avoid wrong expectations after payment.
-const priceLabel = (pax: number): string => (pax > 1 ? `מחיר משוער סה"כ ל-${pax} נוסעים` : "מחיר משוער");
+const priceLabel = (_pax: number): string => "מחיר משוער לנוסע";
+// Flight-search prices are the total for the whole party; divide by party size so
+// every number we show is per-passenger (what the customer asked us to always state).
+const perPax = (total: number, pax: number): number => Math.round(total / Math.max(1, pax));
 
 const nightsOf = (o: TripOption): number =>
   o.retDate ? Math.round((Date.parse(o.retDate + "T00:00:00Z") - Date.parse(o.outDate + "T00:00:00Z")) / 86400000) : 0;
@@ -370,16 +373,21 @@ const nightsOf = (o: TripOption): number =>
 // (that's the paid value), no service fee.
 function buildTeaser(options: TripOption[], pax = 1, reqLine = ""): string {
   const L = ["א", "ב", "ג"];
+  const single = options.length === 1;
   let s = reqLine ? `${reqLine}\n\n` : "";
-  s += `בדקנו כמה תאריכים לאורך החודש, והנה האפשרויות הטובות ביותר שמצאנו (${priceLabel(pax)}):\n`;
+  s += single
+    ? `בדקנו וזו האפשרות הטובה ביותר שמצאנו (${priceLabel(pax)}):\n`
+    : `בדקנו כמה תאריכים, והנה האפשרויות הטובות ביותר שמצאנו (${priceLabel(pax)}):\n`;
   options.forEach((o, i) => {
     const direct = o.oneWay ? o.stopsOut === 0 : (o.stopsOut === 0 && o.stopsRet === 0);
-    s += `\n✈️ אפשרות ${L[i] || i + 1} — ${destHe(o.dest)}${i === 0 ? " (מומלץ)" : ""}\n`;
+    s += single
+      ? `\n✈️ ${destHe(o.dest)}\n`
+      : `\n✈️ אפשרות ${L[i] || i + 1} — ${destHe(o.dest)}${i === 0 ? " (מומלץ)" : ""}\n`;
     if (o.oneWay) {
-      s += `   • הלוך ביום ${o.outDow}\n   • ${direct ? "טיסה ישירה" : "עם עצירה"}\n   • כ-$${Math.round(o.total)} (הלוך בלבד)\n`;
+      s += `   • הלוך ביום ${o.outDow}\n   • ${direct ? "טיסה ישירה" : "עם עצירה"}\n   • כ-$${perPax(o.total, pax)} לנוסע (הלוך בלבד)\n`;
     } else {
       const n = nightsOf(o);
-      s += `   • הלוך ביום ${o.outDow}, חזרה ביום ${o.retDow}${n ? ` (${n} לילות)` : ""}\n   • ${direct ? "טיסה ישירה בשני הכיוונים" : "כולל עצירה"}\n   • כ-$${Math.round(o.total)} הלוך-ושוב\n`;
+      s += `   • הלוך ביום ${o.outDow}, חזרה ביום ${o.retDow}${n ? ` (${n} לילות)` : ""}\n   • ${direct ? "טיסה ישירה בשני הכיוונים" : "כולל עצירה"}\n   • כ-$${perPax(o.total, pax)} לנוסע, הלוך-ושוב\n`;
     }
   });
   s += `\n📌 חשוב לדעת:\n`;
@@ -391,23 +399,30 @@ function buildTeaser(options: TripOption[], pax = 1, reqLine = ""): string {
 
 // Post-payment full answer: exact dates, airline and times — the paid value.
 function buildFull(options: TripOption[], pax = 1, reqLine = ""): string {
+  const single = options.length === 1;
   let s = reqLine ? `${reqLine}\n\n` : "";
-  s += `הנה הפרטים המלאים של האפשרויות שמצאנו (${priceLabel(pax)}):\n`;
+  s += single
+    ? `הנה הפרטים המלאים של האפשרות שמצאנו (${priceLabel(pax)}):\n`
+    : `הנה הפרטים המלאים של האפשרויות שמצאנו (${priceLabel(pax)}):\n`;
   options.forEach((o, i) => {
-    s += `\n✈️ אפשרות ${i + 1} — ${destHe(o.dest)}\n`;
+    s += single ? `\n✈️ ${destHe(o.dest)}\n` : `\n✈️ אפשרות ${i + 1} — ${destHe(o.dest)}\n`;
     const fnOut = o.flightNoOut ? ` · טיסה ${o.flightNoOut}` : "";
     const fnRet = o.flightNoRet ? ` · טיסה ${o.flightNoRet}` : "";
     const stopOut = o.stopsOut === 0 ? "ישיר" : (o.layoverOut || `${o.stopsOut} עצירות`);
     const stopRet = o.stopsRet === 0 ? "ישיר" : (o.layoverRet || `${o.stopsRet} עצירות`);
+    const t = (v?: string) => { const m = String(v || "").match(/\d{1,2}:\d{2}/); return m ? m[0] : ""; };
+    const legLine = (label: string, date: string, dow: string, dep?: string, arr?: string, airline?: string, fn?: string, stop?: string) => {
+      const times = t(dep) && t(arr) ? `\n      המראה ${t(dep)} · נחיתה ${t(arr)}` : "";
+      return `   ${label} ${fmtDate(date)} (${dow})${times}\n      ${airline}${fn} · ${stop}\n`;
+    };
     if (o.oneWay) {
-      s += `   הלוך: ${fmtDate(o.outDate)} (יום ${o.outDow})${o.outDepart ? `, ${o.outDepart}→${o.outArrive}` : ""}\n` +
-        `   חברה: ${o.airlineOut}${fnOut} · ${stopOut}\n` +
-        `   מחיר: כ-$${Math.round(o.total)} (הלוך בלבד)\n`;
+      s += legLine("🛫 הלוך", o.outDate, o.outDow, o.outDepart, o.outArrive, o.airlineOut, fnOut, stopOut);
+      s += `   💰 כ-$${perPax(o.total, pax)} לנוסע (הלוך בלבד)\n`;
     } else {
       const n = nightsOf(o);
-      s += `   הלוך: ${fmtDate(o.outDate)} (יום ${o.outDow})${o.outDepart ? `, ${o.outDepart}→${o.outArrive}` : ""} · ${o.airlineOut}${fnOut} · ${stopOut}\n` +
-        `   חזור: ${fmtDate(o.retDate!)} (יום ${o.retDow})${o.retDepart ? `, ${o.retDepart}→${o.retArrive}` : ""} · ${o.airlineRet}${fnRet} · ${stopRet}\n` +
-        `   ${n ? `${n} לילות · ` : ""}סה"כ כ-$${Math.round(o.total)}\n`;
+      s += legLine("🛫 הלוך", o.outDate, o.outDow, o.outDepart, o.outArrive, o.airlineOut, fnOut, stopOut);
+      s += legLine("🛬 חזור", o.retDate!, o.retDow!, o.retDepart, o.retArrive, o.airlineRet, fnRet, stopRet);
+      s += `   💰 ${n ? `${n} לילות · ` : ""}כ-$${perPax(o.total, pax)} לנוסע\n`;
     }
   });
   s += `\nהמחירים נכונים לרגע החיפוש ומשתנים בזמן אמת. ההזמנה מתבצעת ישירות מול חברת התעופה או אתר ההזמנות.\nרוצה שנעזור גם בהזמנה עצמה? פשוט השב/י למייל הזה 😊`;
@@ -582,8 +597,10 @@ const PARAM_TOOL = {
       latest_day: { type: "integer", description: "יום-בחודש מאוחר ביותר ליציאה אם צוין חלון ('שבוע ראשון'→7, 'שבוע שני'→14, 'תחילת החודש'→10). 0 אם לא צוין" },
       one_way: { type: "boolean", description: "true אם הלקוח ביקש כיוון אחד בלבד" },
       adults: { type: "integer", description: "מספר הנוסעים הבוגרים; 'זוג'=2; ברירת מחדל 1" },
-      depart_dow: { type: "integer", description: "יום היציאה בשבוע אם צוין: ראשון=0, שני=1, שלישי=2, רביעי=3, חמישי=4, שישי=5, שבת=6. -1 אם לא צוין" },
-      return_dow: { type: "integer", description: "יום החזרה בשבוע אם צוין (אותו קידוד: ראשון=0 ... שבת=6). -1 אם לא צוין" },
+      depart_dow: { type: "integer", description: "יום היציאה בשבוע אם צוין יום יחיד: ראשון=0, שני=1, שלישי=2, רביעי=3, חמישי=4, שישי=5, שבת=6. -1 אם לא צוין או אם צוינו כמה" },
+      return_dow: { type: "integer", description: "יום החזרה בשבוע אם צוין יום יחיד (אותו קידוד: ראשון=0 ... שבת=6). -1 אם לא צוין או אם צוינו כמה" },
+      depart_dows: { type: "array", items: { type: "integer" }, description: "אם צוינו כמה ימי-יציאה אפשריים ('ראשון או שני') החזר מערך הקודים, למשל [0,1]; אחרת מערך ריק" },
+      return_dows: { type: "array", items: { type: "integer" }, description: "אם צוינו כמה ימי-חזרה אפשריים ('רביעי או חמישי') החזר מערך הקודים, למשל [3,4]; אחרת מערך ריק" },
       exact_depart_date: { type: "string", description: "תאריך יציאה מדויק בפורמט YYYY-MM-DD אם הלקוח נקב בתאריך; אחרת מחרוזת ריקה" },
       exact_return_date: { type: "string", description: "תאריך חזרה מדויק בפורמט YYYY-MM-DD אם צוין; אחרת מחרוזת ריקה" },
     },
@@ -602,6 +619,7 @@ async function extractSearchParams(settings: any, notes: string): Promise<any | 
     `- אם צוין טווח אורך ("3 או 4 ימים", "הפרש 3-4 ימים") החזר trip_days_min=3, trip_days_max=4; אחרת שניהם = trip_days.\n` +
     `- אם צוין חלון בתוך החודש החזר earliest_day/latest_day (יום-בחודש): "שבוע ראשון"→1,7 · "שבוע שני"→8,14 · "שבוע אחרון"/"סוף החודש"→22,31 · "תחילת החודש"→1,10 · "אמצע החודש"→10,20. אחרת 0,0.\n` +
     `- אם צוין יום בשבוע ליציאה/חזרה (ראשון=0, שני=1, שלישי=2, רביעי=3, חמישי=4, שישי=5, שבת=6) החזר depart_dow/return_dow; אחרת -1. דוגמה: "יציאה בראשון חזרה ברביעי" → depart_dow=0, return_dow=3.\n` +
+    `- אם צוינו כמה ימים אפשריים ("ראשון או שני", "רביעי או חמישי") החזר אותם במערכים depart_dows/return_dows (למשל [0,1] ו-[3,4]) והשאר depart_dow/return_dow=-1. ל"מחצית ראשונה של החודש" החזר earliest_day=1,latest_day=15; "מחצית שנייה"→16,31.\n` +
     `- אם הלקוח נקב בתאריך מדויק החזר exact_depart_date/exact_return_date בפורמט YYYY-MM-DD; אחרת מחרוזת ריקה.\n` +
     `- קרא תמיד ל-set_params.`;
   try {
@@ -651,6 +669,11 @@ async function runStructuredSearch(
   const dowOf = (v: any) => { const n = Number(v); return (Number.isInteger(n) && n >= 0 && n <= 6) ? n : -1; };
   const outDowReq = dowOf(p.depart_dow);
   const retDowReq = dowOf(p.return_dow);
+  // Multiple allowed weekdays ("ראשון או שני" → [0,1]). Merge the single + array
+  // forms so either extraction shape works.
+  const dowArr = (v: any) => Array.isArray(v) ? v.map(dowOf).filter((n: number) => n >= 0) : [];
+  const outDows = [...new Set([...dowArr(p.depart_dows), ...(outDowReq >= 0 ? [outDowReq] : [])])];
+  const retDows = [...new Set([...dowArr(p.return_dows), ...(retDowReq >= 0 ? [retDowReq] : [])])];
   const isDate = (s: any) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ""));
   const exactOut = isDate(p.exact_depart_date) ? String(p.exact_depart_date) : "";
   const exactRet = isDate(p.exact_return_date) ? String(p.exact_return_date) : "";
@@ -690,18 +713,37 @@ async function runStructuredSearch(
     for (let d = lo; d <= hi && out.length < 6; d += step) { const ds = `${y}-${pad(month)}-${pad(d)}`; if (future(ds)) out.push(ds); }
     return out;
   };
+  // All future dates in the month on ANY of the given weekdays, within the window.
+  const dowDates = (y: number, dws: number[]) => {
+    const out: string[] = [];
+    for (const dw of dws) out.push(...dowDatesInMonth(y, dw));
+    return [...new Set(out)].sort();
+  };
   let outDates: string[];
   if (exactOut) outDates = [exactOut];
-  else if (outDowReq >= 0) { outDates = dowDatesInMonth(year, outDowReq).filter(inWin); if (!outDates.length) { year += 1; outDates = dowDatesInMonth(year, outDowReq); } outDates = outDates.slice(0, 6); }
+  else if (outDows.length) { outDates = dowDates(year, outDows).filter(inWin); if (!outDates.length) { year += 1; outDates = dowDates(year, outDows); } outDates = outDates.slice(0, 6); }
   else { outDates = sampleWindow(year); if (!outDates.length) { year += 1; outDates = sampleWindow(year); } }
   if (!outDates.length) return { options: [], cheapest: null, found: [], pax: paxCount, reqLine: "" };
 
-  // Return candidates for an outbound: exact date → weekday match → each length in
-  // [min..max]. The length branch is what enforces the requested trip duration.
+  // Return candidates for an outbound: exact date → each requested weekday (first
+  // occurrence that is at least the minimum length away) → each length in [min..max].
   const returnsFor = (od: string): string[] => {
     if (oneWay) return [];
     if (exactRet) return [exactRet];
-    if (retDowReq >= 0) { for (let i = 1; i <= 16; i++) { const ds = addDays(od, i); if (dowOfDate(ds) === retDowReq) return [ds]; } return [addDays(od, tLenMax)]; }
+    if (retDows.length) {
+      const rs = new Set<string>();
+      // Only an explicitly requested minimum filters returns here — the weekday
+      // pair itself defines the length (Sun→Wed = 3 nights), so don't apply the
+      // length default (4) which would skip a valid shorter pair.
+      const minGap = Math.max(1, Number(p.trip_days_min) || Number(p.trip_days) || 1);
+      for (const dw of retDows) {
+        // Take only the NEAREST occurrence of this weekday (within one week). If it
+        // is shorter than the minimum, drop this pair — never jump to next week's
+        // same weekday (that produced an absurd 9-night "Mon→Wed").
+        for (let i = 1; i <= 7; i++) { const ds = addDays(od, i); if (dowOfDate(ds) === dw) { if (i >= minGap) rs.add(ds); break; } }
+      }
+      return rs.size ? [...rs] : [addDays(od, Math.max(minGap, tLenMax))];
+    }
     const rs = new Set<string>();
     for (let L = tLenMin; L <= tLenMax; L++) rs.add(addDays(od, L));
     return [...rs];
@@ -711,14 +753,15 @@ async function runStructuredSearch(
   // assistant that got the request (origin, destinations, days/dates, month).
   const MONTH_HE = ["", "ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];
   const destsHe = dests.map(destHe);
+  const dowsHe = (dws: number[]) => dws.map((d) => HE_DOW[d]).join("/");
+  const winTxt = (winLo || winHi) ? ` (בין ה-${winLo || 1} ל-${winHi || "סוף"} ב${MONTH_HE[month]})` : "";
   let window = "";
   if (exactOut) window = exactRet ? `, ${fmtDate(exactOut)}–${fmtDate(exactRet)}` : `, ב-${fmtDate(exactOut)}`;
-  else if (outDowReq >= 0 && retDowReq >= 0 && !oneWay) window = `, הלוך ביום ${HE_DOW[outDowReq]} וחזרה ביום ${HE_DOW[retDowReq]}`;
-  else if (outDowReq >= 0) window = `, הלוך ביום ${HE_DOW[outDowReq]}`;
+  else if (outDows.length && retDows.length && !oneWay) window = `, הלוך ביום ${dowsHe(outDows)} וחזרה ביום ${dowsHe(retDows)}${winTxt}`;
+  else if (outDows.length) window = `, הלוך ביום ${dowsHe(outDows)}${winTxt}`;
   else if (oneWay) window = " (כיוון אחד)";
   else {
     const lenTxt = tLenMin !== tLenMax ? `ל-${tLenMin}-${tLenMax} ימים` : `ל-${tLenMax} ימים`;
-    const winTxt = (winLo || winHi) ? ` (בין ה-${winLo || 1} ל-${winHi || "סוף"} ב${MONTH_HE[month]})` : "";
     window = `, ${lenTxt}${winTxt}`;
   }
   const reqLine =

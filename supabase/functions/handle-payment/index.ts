@@ -96,16 +96,21 @@ serve(async (req) => {
     // ---- Parse SUMIT redirect (GET) or webhook (POST) ----
     let requestId = "";
     let paymentId = "";
+    let docNumber = "";
     let amountPaid = 0;
 
     if (req.method === "GET") {
-      requestId = url.searchParams.get("request_id") || "";
-      paymentId = url.searchParams.get("PaymentId") || url.searchParams.get("payment_id") || "";
+      // SUMIT's redirect uses OG-prefixed params (OG-PaymentID, OG-ExternalIdentifier,
+      // OG-DocumentNumber). Keep the legacy names as fallbacks.
+      requestId = url.searchParams.get("request_id") || url.searchParams.get("OG-ExternalIdentifier") || "";
+      paymentId = url.searchParams.get("OG-PaymentID") || url.searchParams.get("PaymentId") || url.searchParams.get("payment_id") || "";
+      docNumber = url.searchParams.get("OG-DocumentNumber") || "";
     } else {
       const body = await req.json().catch(() => ({}));
       requestId = body.request_id || body.CustomFields?.request_id || body.ExternalIdentifier ||
                   url.searchParams.get("request_id") || "";
       paymentId = body.PaymentId || body.Data?.PaymentId || body.payment_id || "";
+      docNumber = body.DocumentNumber || body.Data?.DocumentNumber || "";
       amountPaid = Number(body.Total || body.Data?.Total || body.amount || 0);
     }
 
@@ -182,6 +187,7 @@ serve(async (req) => {
         payment_id: paymentId || request.payment_id || null,
         amount_paid: amountPaid,
         paid_at: new Date().toISOString(),
+        admin_notes: docNumber ? `SUMIT חשבונית #${docNumber}` : null,
       }).eq("id", requestId);
     } else if (!request.amount_paid && amountPaid) {
       // Backfill amount_paid if test mode left it null
