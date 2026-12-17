@@ -26,10 +26,20 @@ const SKYSCANNER_TIMEOUT_MS = 28_000; // measured 20-23s in production — 15s w
 const KIWI_TIMEOUT_MS = 15_000;
 
 // VIP autonomous agent (free-text → Claude + search_flights tool → real answer)
-const VIP_AGENT_MODEL = "claude-haiku-4-5-20251001";
-const VIP_AGENT_DEADLINE_MS = 22_000; // stay inside Edge CPU budget
-const VIP_AGENT_MAX_TURNS = 4;
-const VIP_AGENT_MAX_SEARCHES = 4; // hard cap on SerpApi calls per VIP request
+// 2026-12-17: moved off claude-haiku-4-5-20251001 — it degenerated into a
+// repeated-character loop on the full agent system prompt + tools (produced
+// garbage "תתתת…" analysis, so every auto request fell through to not_found).
+// claude-haiku-5-5 (current generation) handles the agentic tool loop cleanly.
+// settings.vip_model still overrides this at runtime.
+const VIP_AGENT_MODEL = "claude-haiku-5-5";
+// Budget raised 2026-12-17: the browser fires search-flights fire-and-forget, so
+// the customer's page never waits on this — the only ceiling is the Edge wall
+// clock (far above 45s). A flexible window ("during September") now needs several
+// date samples across the month, so the old 22s/4-search budget starved it and
+// forced the useless messages-api fallback. See handleVip / runVipAgent.
+const VIP_AGENT_DEADLINE_MS = 45_000;
+const VIP_AGENT_MAX_TURNS = 8;
+const VIP_AGENT_MAX_SEARCHES = 6; // hard cap on SerpApi calls per request
 
 // =============================================================
 // SUMIT — payment link creation
@@ -212,13 +222,14 @@ async function runVipAgent(
     `אתה "צייד טיסות" — עוזר AI ישראלי שמוצא טיסות זולות ללקוחות VIP. היום ${today}.\n` +
     `אנחנו עוסקים אך ורק בטיסות (לא מלונות/רכב/חבילות).\n` +
     `הלקוח כותב בקשה חופשית בעברית. תהליך העבודה שלך:\n` +
-    `1. הבן את הבקשה: מוצא, יעד, תאריכים, מספר נוסעים, העדפות. אם לא צוין מוצא — הנח תל אביב (TLV).\n` +
-    `2. המר שמות ערים לקודי IATA בעצמך (אתונה=ATH, לונדון=LHR, רומא=FCO, פריז=CDG, ניו יורק=JFK וכו').\n` +
-    `3. אם תאריך מעורפל ("סוף דצמבר", "בקיץ") — בחר תאריך קונקרטי סביר וציין שבחרת אותו.\n` +
-    `   חשוב: התאריך חייב להיות עתידי (אחרי ${today}). אם צוין חודש/תאריך בלי שנה והוא כבר עבר השנה — קח את אותו חודש בשנה הבאה. לעולם אל תחפש תאריך שכבר עבר.\n` +
-    `4. חובה לקרוא לכלי search_flights כדי לקבל מחירים אמיתיים לפני שאתה עונה. להלוך-ושוב — קריאה לכל כיוון.\n` +
-    `5. אם חסר מידע קריטי — הנח הנחה סבירה, בצע חיפוש, וציין בסוף מה הנחת וכדאי לאמת.\n` +
-    `6. אם חיפוש החזיר 0 תוצאות — ודא שהתאריך עתידי ושקוד היעד תקין (למשל השתמש ב-LON/LHR ללונדון), ונסה שוב לפני שאתה מוותר.\n\n` +
+    `1. הבן את הבקשה: מוצא, יעד(ים), תאריכים/חלון זמן, מספר נוסעים, העדפות. אם לא צוין מוצא — הנח תל אביב (TLV).\n` +
+    `2. המר שמות ערים לקודי IATA בעצמך (אתונה=ATH, לונדון=LHR, רומא=FCO, בודפשט=BUD, פריז=CDG, ניו יורק=JFK וכו').\n` +
+    `3. התאריך חייב להיות עתידי (אחרי ${today}). אם צוין חודש/תאריך בלי שנה והוא כבר עבר השנה — קח את אותו חודש בשנה הבאה. לעולם אל תחפש תאריך שכבר עבר.\n` +
+    `4. *חלון זמן גמיש* ("במהלך ספטמבר", "בקיץ", "3-4 ימים בספטמבר", "סוף דצמבר") = אל תכווץ ליום בודד! דגום כמה תאריכי יציאה פרושים על פני החלון (למשל 4 ימים בהפרש ~שבוע לאורך החודש) והשווה ביניהם. לכל יעד אפשרי דגום לפחות 2-3 תאריכים. החזר את הזול ביותר שמצאת, וציין אילו תאריכים בדקת.\n` +
+    `5. אם יש כמה יעדים ("רומא או בודפשט") — חפש לכל אחד מהם ודרג לפי מחיר.\n` +
+    `6. חובה לקרוא לכלי search_flights כדי לקבל מחירים אמיתיים לפני שאתה עונה. להלוך-ושוב — קריאה לכל כיוון. נצל את תקציב החיפושים כדי לכסות כמה תאריכים/יעדים.\n` +
+    `7. אם חיפוש החזיר 0 תוצאות — זה לרוב רעש זמני של Google Flights, לא העדר טיסות. נסה יום סמוך (±2-3 ימים) באותו חלון לפני שאתה מסיק שאין טיסות. ודא גם שהתאריך עתידי ושקוד היעד תקין.\n` +
+    `8. אם חסר מידע קריטי — הנח הנחה סבירה, בצע חיפוש, וציין בסוף מה הנחת וכדאי לאמת.\n\n` +
     `בסיום החזר תשובה סופית בעברית בפורמט הזה בדיוק (ללא markdown, ללא כוכביות). התחל ישירות במילה "סיכום:" — בלי שום הקדמה, פתיח או טקסט לפניה:\n\n` +
     `סיכום:\n[משפט אחד — מה מצאת]\n\n` +
     `המלצות טיסה:\n1. חברה | מחיר $ | ישירה/עצירות | שעות המראה→נחיתה\n2. ...\n3. ...\n\n` +
@@ -228,10 +239,31 @@ async function runVipAgent(
   const deadline = Date.now() + VIP_AGENT_DEADLINE_MS;
   let cheapest: number | null = null;
   let searches = 0;
+  // Every flight the agent actually found, kept so a price is never lost even if
+  // the agent runs out of time/turns before writing its final message. Used to
+  // synthesize a real answer instead of falling through to the search-less
+  // messages-api fallback (which always reports "not found").
+  const found: { route: string; date: string; price: number; airline: string; stops: number; depart?: string; arrive?: string }[] = [];
+  const synth = (): string => {
+    if (found.length === 0) return "";
+    const byPrice = [...found].sort((a, b) => a.price - b.price).slice(0, 3);
+    const dates = [...new Set(found.map((f) => f.date))].sort();
+    let s = `סיכום:\nמצאנו טיסות מתאימות — החל מ-$${byPrice[0].price}.\n\nהמלצות טיסה:\n`;
+    byPrice.forEach((f, i) => {
+      s += `${i + 1}. ${f.airline} | $${f.price} | ${f.stops === 0 ? "ישירה" : f.stops + " עצירות"} | ${f.route} ${f.date}\n`;
+    });
+    s += `\nהערות:\n• בדקנו את התאריכים: ${dates.join(", ")}.\n• המחירים נכונים לרגע החיפוש ועשויים להשתנות.`;
+    return s;
+  };
 
   try {
     for (let turn = 0; turn < VIP_AGENT_MAX_TURNS; turn++) {
-      if (Date.now() > deadline) return { analysis: "", source: "", cheapest, error: "agent: deadline before idle" };
+      if (Date.now() > deadline) {
+        const a = synth();
+        return a
+          ? { analysis: a, source: "vip-agent", cheapest }
+          : { analysis: "", source: "", cheapest, error: "agent: deadline before idle" };
+      }
 
       const resp = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
         method: "POST",
@@ -260,7 +292,10 @@ async function runVipAgent(
       if (toolUses.length === 0) {
         const text = (data.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
         if (text) return { analysis: text, source: "vip-agent", cheapest };
-        return { analysis: "", source: "", cheapest, error: "agent: empty final message" };
+        const a = synth();
+        return a
+          ? { analysis: a, source: "vip-agent", cheapest }
+          : { analysis: "", source: "", cheapest, error: "agent: empty final message" };
       }
 
       const results: any[] = [];
@@ -290,11 +325,21 @@ async function runVipAgent(
           }));
           const top = flights[0]?.price_usd;
           if (typeof top === "number" && (cheapest === null || top < cheapest)) cheapest = top;
+          const route = `${String(inp.from_iata).toUpperCase()}→${String(inp.to_iata).toUpperCase()}`;
+          for (const f of flights) {
+            if (typeof f.price_usd === "number") {
+              found.push({ route, date: String(inp.date), price: f.price_usd, airline: f.airline, stops: f.stops, depart: f.depart, arrive: f.arrive });
+            }
+          }
           out = { count: flights.length, flights };
         }
         results.push({ type: "tool_result", tool_use_id: tu.id, content: JSON.stringify(out) });
       }
       messages.push({ role: "user", content: results });
+    }
+    {
+      const a = synth();
+      if (a) return { analysis: a, source: "vip-agent", cheapest };
     }
     return { analysis: "", source: "", cheapest, error: "agent: max turns reached" };
   } catch (e) {
@@ -313,6 +358,15 @@ async function runVipAnalysis(
   // ---- Primary: autonomous agent that actually searches and answers ----
   const agent = await runVipAgent(settings, request, userPrompt);
   if (agent.analysis) return { analysis: agent.analysis, source: agent.source, cheapest: agent.cheapest };
+  // Backstop: the agent found real prices but produced no text — never discard a
+  // real price by falling through to the search-less messages-api fallback.
+  if (agent.cheapest != null) {
+    return {
+      analysis: `סיכום:\nמצאנו טיסות מתאימות — החל מ-$${agent.cheapest}.`,
+      source: "vip-agent",
+      cheapest: agent.cheapest,
+    };
+  }
   lastError = agent.error;
 
   // ---- Legacy Managed Agents path (opt-in only) ----
@@ -443,60 +497,73 @@ async function searchSerpApi(
   settings: any, request: any, from: string, to: string, date: string
 ): Promise<FlightResult[]> {
   if (!settings.serpapi_key) return [];
-  const out: FlightResult[] = [];
-  try {
-    const params = new URLSearchParams({
-      engine: "google_flights",
-      departure_id: from,
-      arrival_id: to,
-      outbound_date: date,
-      type: "2", // one-way
-      adults: String(request.adults || 1),
-      children: String(request.children || 0),
-      currency: "USD",
-      api_key: settings.serpapi_key,
-    });
-    const resp = await fetchWithTimeout(`https://serpapi.com/search.json?${params}`, {
-      timeoutMs: SERPAPI_TIMEOUT_MS,
-    });
-    if (!resp.ok) {
-      logError("serpapi.http", `${resp.status}`, { from, to, date });
-      return out;
-    }
-    const data = await resp.json();
-    const flights = [...(data.best_flights || []), ...(data.other_flights || [])];
-    for (const flight of flights.slice(0, 6)) {
-      const firstLeg = flight.flights?.[0];
-      const lastLeg = flight.flights?.[flight.flights?.length - 1];
-      const airline = firstLeg?.airline || "";
-      if (!airline || airline === "Unknown") continue;
-      const cls = (firstLeg?.travel_class || "").toLowerCase();
-      if (cls.includes("business") || cls.includes("first") || cls.includes("premium")) continue;
-      out.push({
-        source: "Google Flights",
-        price_usd: flight.price,
-        airline,
-        stops: flight.flights ? flight.flights.length - 1 : 0,
-        duration_minutes: flight.total_duration,
-        departure_time: firstLeg?.departure_airport?.time || "",
-        arrival_time: lastLeg?.arrival_airport?.time || "",
-        departure_airport: firstLeg?.departure_airport?.name || "",
-        arrival_airport: lastLeg?.arrival_airport?.name || "",
-        booking_token: flight.booking_token || null,
-        layovers: flight.layovers || [],
-        flights_detail: (flight.flights || []).map((f: any) => ({
-          airline: f.airline,
-          flight_number: f.flight_number,
-          airplane: f.airplane,
-          departure: f.departure_airport,
-          arrival: f.arrival_airport,
-          duration: f.duration,
-          legroom: f.legroom,
-        })),
+  // Google Flights (via SerpApi) intermittently returns "hasn't returned any
+  // results for this query" for a date that actually has plenty of flights —
+  // measured: TLV→BUD 2027-09-10 empty while 09-06/09-20 returned 10+ fares.
+  // SerpApi caches by query, so a plain retry just replays the cached empty;
+  // the retry forces a fresh fetch with no_cache=true. This protects every
+  // flow (auto/beat/research/explore) from a transient false negative.
+  const MAX_ATTEMPTS = 2;
+  let out: FlightResult[] = [];
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const attemptOut: FlightResult[] = [];
+    try {
+      const params = new URLSearchParams({
+        engine: "google_flights",
+        departure_id: from,
+        arrival_id: to,
+        outbound_date: date,
+        type: "2", // one-way
+        adults: String(request.adults || 1),
+        children: String(request.children || 0),
+        currency: "USD",
+        api_key: settings.serpapi_key,
       });
+      if (attempt > 0) params.set("no_cache", "true");
+      const resp = await fetchWithTimeout(`https://serpapi.com/search.json?${params}`, {
+        timeoutMs: SERPAPI_TIMEOUT_MS,
+      });
+      if (!resp.ok) {
+        logError("serpapi.http", `${resp.status}`, { from, to, date, attempt });
+        return out;
+      }
+      const data = await resp.json();
+      const flights = [...(data.best_flights || []), ...(data.other_flights || [])];
+      for (const flight of flights.slice(0, 6)) {
+        const firstLeg = flight.flights?.[0];
+        const lastLeg = flight.flights?.[flight.flights?.length - 1];
+        const airline = firstLeg?.airline || "";
+        if (!airline || airline === "Unknown") continue;
+        const cls = (firstLeg?.travel_class || "").toLowerCase();
+        if (cls.includes("business") || cls.includes("first") || cls.includes("premium")) continue;
+        attemptOut.push({
+          source: "Google Flights",
+          price_usd: flight.price,
+          airline,
+          stops: flight.flights ? flight.flights.length - 1 : 0,
+          duration_minutes: flight.total_duration,
+          departure_time: firstLeg?.departure_airport?.time || "",
+          arrival_time: lastLeg?.arrival_airport?.time || "",
+          departure_airport: firstLeg?.departure_airport?.name || "",
+          arrival_airport: lastLeg?.arrival_airport?.name || "",
+          booking_token: flight.booking_token || null,
+          layovers: flight.layovers || [],
+          flights_detail: (flight.flights || []).map((f: any) => ({
+            airline: f.airline,
+            flight_number: f.flight_number,
+            airplane: f.airplane,
+            departure: f.departure_airport,
+            arrival: f.arrival_airport,
+            duration: f.duration,
+            legroom: f.legroom,
+          })),
+        });
+      }
+    } catch (e) {
+      logError("serpapi", e, { from, to, date, attempt });
     }
-  } catch (e) {
-    logError("serpapi", e, { from, to, date });
+    out = attemptOut;
+    if (out.length > 0) break; // got results — done
   }
   return out;
 }

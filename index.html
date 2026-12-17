@@ -1623,7 +1623,11 @@ const IntakeForm = ({go, initialMode='auto', price='249', vipPrice='299'}) => {
 
         <div style={{marginBottom:14}}>
           <span className="lbl">מה אתם מחפשים? *</span>
-          <textarea rows={5} placeholder="תארו את הבקשה בחופשיות. למשל: טיסה לאתונה לזוג, אמצע ינואר, 3–4 לילות, מעדיפים ישיר, תקציב עד $200 לאדם..." value={f.request_text} onChange={e=>u('request_text',e.target.value)} style={{resize:'vertical',minHeight:110}}/>
+          <div style={{background:'#13131a',border:'1px solid #1e1e2e',borderRadius:10,padding:'10px 12px',margin:'4px 0 8px',fontSize:12,color:'#9ca3af',lineHeight:1.6}}>
+            כתבו חופשי — ככל שתפרטו יותר, נדייק יותר. כדאי לציין: <b style={{color:'#e5e7eb'}}>מאיפה, לאן, מתי</b> (תאריך מדויק או חודש), <b style={{color:'#e5e7eb'}}>כמה ימים, כמה נוסעים ותקציב</b>.<br/>
+            גמישים בתאריך? כתבו חודש ("במהלך ספטמבר") ונבדוק כמה תאריכים ונמצא את הזול ביותר.
+          </div>
+          <textarea rows={5} placeholder={'לדוגמה: זוג מתל אביב לרומא או בודפשט, 3–4 ימים במהלך ספטמבר, מעדיפים ישיר, עד $200 לאדם'} value={f.request_text} onChange={e=>u('request_text',e.target.value)} style={{resize:'vertical',minHeight:110}}/>
         </div>
 
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:10}}>
