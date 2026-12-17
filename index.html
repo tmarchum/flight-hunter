@@ -122,6 +122,17 @@
     ::-webkit-scrollbar{width:5px}::-webkit-scrollbar-track{background:#0a0a0f}::-webkit-scrollbar-thumb{background:#1e1e2e;border-radius:3px}
     .lbl{display:block;font-size:12px;color:#6b7280;margin-bottom:4px}
 
+    /* Admin panel — keep it from overflowing horizontally on mobile */
+    html,body{max-width:100%;overflow-x:hidden}
+    .adm-bar{flex-wrap:wrap;gap:10px}
+    .adm-actions{flex-wrap:wrap;gap:8px}
+    .adm-main{flex-wrap:wrap}
+    .adm-detail{box-sizing:border-box}
+    @media(max-width:700px){
+      .adm-bar{padding:12px 16px!important}
+      .adm-detail{width:100%!important;position:static!important}
+    }
+
     /* Landing page animations */
     @keyframes heroGlow{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
     @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-12px)}}
@@ -967,12 +978,12 @@ const Admin = ({go}) => {
   // NUDNIK VIEW (personal price-watches; the cloud engine runs them 3x/day)
   if(view==='nudnik') return (
     <div style={{minHeight:'100vh'}}>
-      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'14px 24px',borderBottom:'1px solid #1e1e2e'}}>
+      <div className="adm-bar" style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'14px 24px',borderBottom:'1px solid #1e1e2e'}}>
         <div style={{display:'flex',alignItems:'center',gap:12}}>
           <span style={{fontSize:18,fontWeight:900}}>✈️ צייד טיסות</span>
           <span style={{background:'#f5a62320',color:'#f5a623',padding:'3px 10px',borderRadius:8,fontSize:12}}>מנהל</span>
         </div>
-        <div style={{display:'flex',gap:8,alignItems:'center'}}>
+        <div className="adm-actions" style={{display:'flex',gap:8,alignItems:'center'}}>
           <button className="tab tab-off" onClick={()=>setView('requests')}>📋 בקשות</button>
           <button className="tab tab-on">🔔 נודניק</button>
           <button className="tab tab-off" onClick={()=>setView('settings')}>⚙️ הגדרות</button>
@@ -1061,12 +1072,12 @@ const Admin = ({go}) => {
   // SETTINGS VIEW
   if(view==='settings') return (
     <div style={{minHeight:'100vh'}}>
-      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'14px 24px',borderBottom:'1px solid #1e1e2e'}}>
+      <div className="adm-bar" style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'14px 24px',borderBottom:'1px solid #1e1e2e'}}>
         <div style={{display:'flex',alignItems:'center',gap:12}}>
           <span style={{fontSize:18,fontWeight:900}}>✈️ צייד טיסות</span>
           <span style={{background:'#f5a62320',color:'#f5a623',padding:'3px 10px',borderRadius:8,fontSize:12}}>מנהל</span>
         </div>
-        <div style={{display:'flex',gap:8}}>
+        <div className="adm-actions" style={{display:'flex',gap:8}}>
           <button className="tab tab-off" onClick={()=>setView('requests')}>📋 בקשות</button>
           <button className="tab tab-off" onClick={()=>setView('nudnik')}>🔔 נודניק</button>
           <button className="tab tab-on">⚙️ הגדרות</button>
@@ -1225,12 +1236,12 @@ const Admin = ({go}) => {
   // REQUESTS VIEW (main dashboard)
   return (
     <div style={{minHeight:'100vh'}}>
-      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'14px 24px',borderBottom:'1px solid #1e1e2e'}}>
+      <div className="adm-bar" style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'14px 24px',borderBottom:'1px solid #1e1e2e'}}>
         <div style={{display:'flex',alignItems:'center',gap:12}}>
           <span style={{fontSize:18,fontWeight:900}}>✈️ צייד טיסות</span>
           <span style={{background:'#f5a62320',color:'#f5a623',padding:'3px 10px',borderRadius:8,fontSize:12}}>מנהל</span>
         </div>
-        <div style={{display:'flex',gap:8,alignItems:'center'}}>
+        <div className="adm-actions" style={{display:'flex',gap:8,alignItems:'center'}}>
           <button className="tab tab-on">📋 בקשות</button>
           <button className="tab tab-off" onClick={()=>setView('nudnik')}>🔔 נודניק</button>
           <button className="tab tab-off" onClick={()=>setView('settings')}>⚙️ הגדרות</button>
@@ -1273,8 +1284,8 @@ const Admin = ({go}) => {
         </div>
 
         {/* TABLE + DETAIL */}
-        <div style={{display:'flex',gap:16}}>
-          <div className="card" style={{flex:1,overflow:'hidden'}}>
+        <div className="adm-main" style={{display:'flex',gap:16}}>
+          <div className="card" style={{flex:'1 1 320px',minWidth:0,overflow:'hidden'}}>
             {loading ? <div style={{textAlign:'center',padding:40,color:'#6b7280'}}>טוען...</div> :
             filtered.length===0 ? <div style={{textAlign:'center',padding:40}}><div style={{fontSize:36,marginBottom:8}}>📭</div><div style={{color:'#6b7280'}}>אין בקשות</div></div> :
             <div style={{overflowX:'auto'}}>
@@ -1311,7 +1322,7 @@ const Admin = ({go}) => {
           </div>
 
           {/* DETAIL PANEL */}
-          {sel && <div className="card fade-in" style={{width:340,flexShrink:0,padding:20,alignSelf:'flex-start',position:'sticky',top:24}}>
+          {sel && <div className="card fade-in adm-detail" style={{width:340,flexShrink:0,padding:20,alignSelf:'flex-start',position:'sticky',top:24}}>
             <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}}>
               <h3 style={{fontSize:16,fontWeight:700,margin:0}}>פרטי בקשה</h3>
               <button onClick={()=>setSel(null)} style={{background:'none',border:'none',color:'#6b7280',cursor:'pointer',fontSize:18}}>✕</button>
