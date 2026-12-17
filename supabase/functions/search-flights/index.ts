@@ -248,8 +248,12 @@ const destHe = (iata: string): string => IATA_HE[iata] || iata;
 // Pair outbound (origin→dest) and return (dest→origin) legs into the cheapest
 // round-trip per destination/day-pair; fall back to a one-way option when no
 // return leg was priced. Returns the 3 cheapest options.
-function buildTripOptions(found: Leg[]): TripOption[] {
+function buildTripOptions(found: Leg[], lenHint?: { min: number; max: number }): TripOption[] {
   if (!found.length) return [];
+  // Enforce the requested trip length when known; otherwise cap at 14 nights so a
+  // cheap outbound is never paired with a far-off cheap return (free-pairing bug).
+  const loN = lenHint ? Math.max(1, lenHint.min) : 1;
+  const hiN = lenHint ? Math.min(21, Math.max(loN, lenHint.max)) : 14;
   // Origin = the airport that appears most often as an endpoint (it's on every
   // outbound AND every return leg, so it dominates).
   const endpoint: Record<string, number> = {};
@@ -270,7 +274,7 @@ function buildTripOptions(found: Leg[]): TripOption[] {
         let br: Leg | undefined;
         for (const r of rets) {
           const diff = (Date.parse(r.date + "T00:00:00Z") - od) / 86400000;
-          if (diff >= 1 && diff <= 21 && (!br || r.price < br.price)) br = r;
+          if (diff >= loN && diff <= hiN && (!br || r.price < br.price)) br = r;
         }
         if (br) {
           madeRoundTrip = true;
@@ -280,6 +284,7 @@ function buildTripOptions(found: Leg[]): TripOption[] {
             airlineOut: o.airline, airlineRet: br.airline, stopsOut: o.stops, stopsRet: br.stops,
             outDepart: o.depart, outArrive: o.arrive, retDepart: br.depart, retArrive: br.arrive,
             flightNoOut: o.flightNo, flightNoRet: br.flightNo,
+            layoverOut: o.layover, layoverRet: br.layover,
           });
         }
       }
@@ -289,7 +294,7 @@ function buildTripOptions(found: Leg[]): TripOption[] {
       opts.push({
         dest, oneWay: true, total: o.price, outDate: o.date, outDow: dowHe(o.date),
         airlineOut: o.airline, stopsOut: o.stops, outDepart: o.depart, outArrive: o.arrive,
-        flightNoOut: o.flightNo,
+        flightNoOut: o.flightNo, layoverOut: o.layover,
       });
     }
   }
@@ -412,7 +417,8 @@ function buildFull(options: TripOption[], pax = 1, reqLine = ""): string {
 async function runVipAgent(
   settings: any,
   request: any,
-  userPrompt: string
+  userPrompt: string,
+  lenHint?: { min: number; max: number }
 ): Promise<{ analysis: string; source: string; cheapest: number | null; options: TripOption[]; error?: string }> {
   if (!settings.claude_key || !settings.serpapi_key) {
     return { analysis: "", source: "", cheapest: null, options: [], error: "agent: missing claude_key or serpapi_key" };
@@ -446,7 +452,7 @@ async function runVipAgent(
   // synthesize a real answer instead of falling through to the search-less
   // messages-api fallback (which always reports "not found").
   const found: Leg[] = [];
-  const mkOpts = (): TripOption[] => buildTripOptions(found);
+  const mkOpts = (): TripOption[] => buildTripOptions(found, lenHint);
   const synth = (): string => {
     if (found.length === 0) return "";
     const byPrice = [...found].sort((a, b) => a.price - b.price).slice(0, 3);
@@ -533,9 +539,9 @@ async function runVipAgent(
           const fromU = String(inp.from_iata).toUpperCase();
           const toU = String(inp.to_iata).toUpperCase();
           const route = `${fromU}→${toU}`;
-          for (const f of flights) {
+          for (const f of legs.slice(0, 6)) {
             if (typeof f.price_usd === "number") {
-              found.push({ route, from: fromU, to: toU, date: String(inp.date), price: f.price_usd, airline: f.airline, stops: f.stops, depart: f.depart, arrive: f.arrive });
+              found.push({ route, from: fromU, to: toU, date: String(inp.date), price: f.price_usd, airline: f.airline, stops: f.stops, depart: f.departure_time, arrive: f.arrival_time, flightNo: flightNoOf(f), layover: layoverTextOf(f) });
             }
           }
           out = { count: flights.length, flights };
@@ -776,8 +782,9 @@ async function runVipAnalysis(
   // ---- Primary: param extraction + parallel structured search ----
   // Fast and reliable: one model call to extract params, then all outbound+return
   // searches run concurrently in code and are assembled into round-trip options.
+  let p: any = null;
   try {
-    const p = await extractSearchParams(settings, request.notes || userPrompt);
+    p = await extractSearchParams(settings, request.notes || userPrompt);
     if (p && (p.destinations || []).length) {
       const st = await runStructuredSearch(settings, request, p);
       if (st.options.length) {
@@ -792,7 +799,14 @@ async function runVipAnalysis(
   }
 
   // ---- Fallback: autonomous agent that drives the searches itself ----
-  const agent = await runVipAgent(settings, request, userPrompt);
+  // Pass the requested trip-length (if we extracted one) so the agent's option
+  // assembly enforces it too — no free-pairing into an absurd length.
+  let lenHint: { min: number; max: number } | undefined;
+  if (p && !p.one_way) {
+    const mx = Math.min(21, Math.max(0, Number(p.trip_days_max) || Number(p.trip_days) || 0));
+    if (mx) lenHint = { min: Math.min(mx, Math.max(1, Number(p.trip_days_min) || Number(p.trip_days) || mx)), max: mx };
+  }
+  const agent = await runVipAgent(settings, request, userPrompt, lenHint);
   // Structured round-trip options are the customer-facing source of truth when
   // present; agent.analysis (prose) is kept only for the admin/debug record.
   if (agent.options.length) {
