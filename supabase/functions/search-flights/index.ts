@@ -243,12 +243,12 @@ const IATA_HE: Record<string, string> = {
   JFK: "ניו יורק", EWR: "ניו יורק", AMS: "אמסטרדם", BER: "ברלין", PRG: "פראג", VIE: "וינה",
   MXP: "מילאנו", BGY: "מילאנו", TLV: "תל אביב", LIS: "ליסבון", OPO: "פורטו", KRK: "קרקוב",
 };
-const destHe = (iata: string): string => IATA_HE[iata] || iata;
+const destHe = (iata: string): string => IATA_HE[iata] || AIRPORT_NAMES[iata] || iata;
 
 // Pair outbound (origin→dest) and return (dest→origin) legs into the cheapest
 // round-trip per destination/day-pair; fall back to a one-way option when no
 // return leg was priced. Returns the 3 cheapest options.
-function buildTripOptions(found: Leg[], lenHint?: { min: number; max: number }): TripOption[] {
+function buildTripOptions(found: Leg[], lenHint?: { min: number; max: number }, wantRoundTrip = false): TripOption[] {
   if (!found.length) return [];
   // Enforce the requested trip length when known; otherwise cap at 14 nights so a
   // cheap outbound is never paired with a far-off cheap return (free-pairing bug).
@@ -289,7 +289,9 @@ function buildTripOptions(found: Leg[], lenHint?: { min: number; max: number }):
         }
       }
     }
-    if (!madeRoundTrip && outs[0]) {
+    // One-way fallback only when the customer did NOT ask for a round trip. Never
+    // quote half a trip (and never solicit payment for it) when they wanted both legs.
+    if (!madeRoundTrip && !wantRoundTrip && outs[0]) {
       const o = outs[0];
       opts.push({
         dest, oneWay: true, total: o.price, outDate: o.date, outDow: dowHe(o.date),
@@ -433,7 +435,9 @@ async function runVipAgent(
   settings: any,
   request: any,
   userPrompt: string,
-  lenHint?: { min: number; max: number }
+  lenHint?: { min: number; max: number },
+  wantRoundTrip = false,
+  searchPax?: { adults: number; children: number }
 ): Promise<{ analysis: string; source: string; cheapest: number | null; options: TripOption[]; error?: string }> {
   if (!settings.claude_key || !settings.serpapi_key) {
     return { analysis: "", source: "", cheapest: null, options: [], error: "agent: missing claude_key or serpapi_key" };
@@ -467,7 +471,7 @@ async function runVipAgent(
   // synthesize a real answer instead of falling through to the search-less
   // messages-api fallback (which always reports "not found").
   const found: Leg[] = [];
-  const mkOpts = (): TripOption[] => buildTripOptions(found, lenHint);
+  const mkOpts = (): TripOption[] => buildTripOptions(found, lenHint, wantRoundTrip);
   const synth = (): string => {
     if (found.length === 0) return "";
     const byPrice = [...found].sort((a, b) => a.price - b.price).slice(0, 3);
@@ -536,7 +540,7 @@ async function runVipAgent(
           searches++;
           const legs = await searchSerpApi(
             settings,
-            { adults: request.adults || 1, children: request.children || 0 },
+            { adults: searchPax?.adults || request.adults || 1, children: searchPax?.children ?? request.children ?? 0 },
             String(inp.from_iata).toUpperCase(),
             String(inp.to_iata).toUpperCase(),
             inp.date
@@ -721,7 +725,17 @@ async function runStructuredSearch(
   };
   let outDates: string[];
   if (exactOut) outDates = [exactOut];
-  else if (outDows.length) { outDates = dowDates(year, outDows).filter(inWin); if (!outDates.length) { year += 1; outDates = dowDates(year, outDows); } outDates = outDates.slice(0, 6); }
+  else if (outDows.length) {
+    const allDow = dowDates(year, outDows);
+    let win = allDow.filter(inWin);
+    // Narrow window (e.g. "ראשון, תחילת החודש") can leave a single candidate; if
+    // that one SerpApi call times out we'd wrongly return nothing. Top up to 2 with
+    // the nearest same-weekday dates just outside the window so one timeout can't
+    // sink the whole result.
+    if (win.length < 2) win = [...new Set([...win, ...allDow.filter((d) => !win.includes(d)).slice(0, 2 - win.length)])].sort();
+    if (!win.length) { year += 1; win = dowDates(year, outDows); }
+    outDates = win.slice(0, 6);
+  }
   else { outDates = sampleWindow(year); if (!outDates.length) { year += 1; outDates = sampleWindow(year); } }
   if (!outDates.length) return { options: [], cheapest: null, found: [], pax: paxCount, reqLine: "" };
 
@@ -849,21 +863,32 @@ async function runVipAnalysis(
     const mx = Math.min(21, Math.max(0, Number(p.trip_days_max) || Number(p.trip_days) || 0));
     if (mx) lenHint = { min: Math.min(mx, Math.max(1, Number(p.trip_days_min) || Number(p.trip_days) || mx)), max: mx };
   }
-  const agent = await runVipAgent(settings, request, userPrompt, lenHint);
+  // Round-trip requested? (free-text intent, not the form default). Pass the
+  // extracted passenger count so the agent prices for the real party ("זוג"=2).
+  const wantRT = !!(p && !p.one_way);
+  const agentPax = { adults: Number(p?.adults) || request.adults || 1, children: request.children || 0 };
+  const paxCount = agentPax.adults + agentPax.children;
+  const agent = await runVipAgent(settings, request, userPrompt, lenHint, wantRT, agentPax);
+  // When a round trip was asked for, only a real round-trip option counts. A
+  // one-way-only result must become "not found" (no teaser, no charge) — never
+  // quote half a trip. So drop any price that isn't backed by a round-trip option.
+  const hasRT = agent.options.some((o) => !o.oneWay);
+  const agentCheapest = (wantRT && !hasRT) ? null : agent.cheapest;
   // Structured round-trip options are the customer-facing source of truth when
   // present; agent.analysis (prose) is kept only for the admin/debug record.
-  if (agent.options.length) {
-    return { analysis: agent.analysis, source: agent.source, cheapest: agent.cheapest, options: agent.options };
+  if (agent.options.length && (!wantRT || hasRT)) {
+    return { analysis: agent.analysis, source: agent.source, cheapest: agent.cheapest, options: agent.options, pax: paxCount };
   }
-  if (agent.analysis) return { analysis: agent.analysis, source: agent.source, cheapest: agent.cheapest, options: [] };
+  if (agent.analysis) return { analysis: agent.analysis, source: agent.source, cheapest: agentCheapest, options: [], pax: paxCount };
   // Backstop: the agent found real prices but produced no text — never discard a
   // real price by falling through to the search-less messages-api fallback.
-  if (agent.cheapest != null) {
+  if (agentCheapest != null) {
     return {
-      analysis: `סיכום:\nמצאנו טיסות מתאימות — החל מ-$${agent.cheapest}.`,
+      analysis: `סיכום:\nמצאנו טיסות מתאימות — החל מ-$${agentCheapest}.`,
       source: "vip-agent",
-      cheapest: agent.cheapest,
+      cheapest: agentCheapest,
       options: [],
+      pax: paxCount,
     };
   }
   lastError = agent.error;
