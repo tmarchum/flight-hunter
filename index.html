@@ -1683,8 +1683,11 @@ const App = () => {
   const openIntake = (m='auto') => { setIntakeMode(m); setPage('intake'); };
   const [globalSettings, setGlobalSettings] = useState({});
   useEffect(()=>{ DB.getPublicSettings().then(setGlobalSettings); },[]);
-  const price = globalSettings.service_price || '249';
-  const vipPrice = globalSettings.vip_price || '299';
+  // Until live settings load, show a neutral placeholder — never a hardcoded number
+  // (the old '249' default flashed for ~2s before refreshing to the real price).
+  const priceReady = globalSettings.service_price != null;
+  const price = priceReady ? globalSettings.service_price : '…';
+  const vipPrice = priceReady ? (globalSettings.vip_price || '299') : '…';
   const pages = {
     home: <Landing go={setPage} openIntake={openIntake} price={price} vipPrice={vipPrice}/>,
     intake: <IntakeForm go={setPage} initialMode={intakeMode} price={price} vipPrice={vipPrice}/>,
