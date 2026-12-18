@@ -175,7 +175,13 @@ async function sendTeaserWithPayment(sb: any, settings: any, request: any, tease
   if (paymentUrl) {
     sendRes = await sendFlight(
       settings, { phone: request.whatsapp, email: request.email }, "offer",
-      { name: request.name, details: teaser, payUrl: paymentUrl },
+      {
+        name: request.name,
+        summary: request.notes || "הבקשה שלך",
+        price: `₪${price}`,
+        details: teaser,
+        payUrl: paymentUrl,
+      },
     );
   } else {
     sendRes = { ok: false, error: "no payment link — offer not sent" };
