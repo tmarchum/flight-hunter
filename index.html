@@ -22,7 +22,7 @@
   <meta name="twitter:title" content="צייד טיסות — משלמים רק אם הצלחנו">
   <meta name="twitter:description" content="מצאתם מחיר לטיסה? נמצא זול יותר. לא הצלחנו — לא משלמים.">
 
-  <script type="application/ld+json">
+  <script type="application/ld+json" id="ld-service">
   {
     "@context": "https://schema.org",
     "@type": "Service",
@@ -1894,6 +1894,28 @@ const App = () => {
   const openIntake = (m='auto') => { setIntakeMode(m); setPage('intake'); };
   const [globalSettings, setGlobalSettings] = useState({});
   useEffect(()=>{ DB.getPublicSettings().then(setGlobalSettings); },[]);
+  // Keep the JSON-LD schema (prices + contact) fed from the live settings, so
+  // the admin's price/contact fields are the single source of truth for SEO too.
+  // The static block keeps 149/399 as a fallback for crawlers that don't run JS.
+  useEffect(()=>{
+    if(globalSettings.service_price==null) return;
+    try{
+      const el=document.getElementById('ld-service');
+      if(!el) return;
+      const d=JSON.parse(el.textContent);
+      const sp=String(globalSettings.service_price);
+      const vp=String(globalSettings.vip_price||sp);
+      (d.hasOfferCatalog?.itemListElement||[]).forEach(o=>{
+        const nm=(o.itemOffered&&o.itemOffered.name)||'';
+        o.price = nm.includes('VIP')||nm.includes('אישי') ? vp : sp;
+      });
+      if(globalSettings.contact_email){
+        d.provider={'@type':'Organization','name':'צייד טיסות',
+          contactPoint:{'@type':'ContactPoint',contactType:'customer support',email:globalSettings.contact_email}};
+      }
+      el.textContent=JSON.stringify(d);
+    }catch(e){}
+  },[globalSettings]);
   // Until live settings load, show a neutral placeholder — never a hardcoded number
   // (the old '249' default flashed for ~2s before refreshing to the real price).
   const priceReady = globalSettings.service_price != null;
