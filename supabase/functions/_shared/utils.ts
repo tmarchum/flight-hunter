@@ -288,9 +288,12 @@ export function flightTemplate(
     case "received":
       return { template: "flight_received", components: bodyParams(name, clip(v.summary || "", 250)) };
     case "offer":
+      // Carries the SAME teaser the email shows (days-of-week, nights, direct,
+      // price-per-passenger). Meta body params can't hold newlines, so clip()
+      // flattens the teaser to one readable line.
       return {
         template: "flight_offer",
-        components: bodyParams(name, clip(v.summary || "", 200), clip(v.price || "", 20), clip(v.payUrl || "", 300)),
+        components: bodyParams(name, clip(v.details || v.summary || "", 900), clip(v.payUrl || "", 300)),
       };
     case "full":
       return { template: "flight_full", components: bodyParams(name, clip(v.details || "", 1000)) };

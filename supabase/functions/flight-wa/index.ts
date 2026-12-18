@@ -52,11 +52,16 @@ const TEMPLATES: Tpl[] = [
     category: "UTILITY",
     body:
       "שלום {{1}} 👋\n" +
-      "מצאנו עבורך הצעה מתאימה לבקשה \"{{2}}\", החל מ-{{3}}.\n" +
-      "לקבלת כל פרטי הטיסה וההמלצות יש להשלים תשלום על שירות האיתור בקישור המאובטח:\n" +
-      "{{4}}\n" +
+      "מצאנו עבורך הצעה מתאימה:\n" +
+      "{{2}}\n" +
+      "לקבלת התאריכים המדויקים, חברת התעופה והשעות — יש להשלים תשלום על שירות האיתור בקישור המאובטח:\n" +
+      "{{3}}\n" +
       "— צייד טיסות ✈️",
-    example: ["דנה", "טיסה לאתונה", "₪149", "https://pay.sumit.co.il/xxxxxx"],
+    example: [
+      "דנה",
+      "אתונה · הלוך יום ראשון, חזרה יום רביעי · 3 לילות · טיסה ישירה · כ-$180 לנוסע",
+      "https://pay.sumit.co.il/xxxxxx",
+    ],
   },
   {
     name: "flight_full",
@@ -85,21 +90,42 @@ function graphBase(s: Record<string, string>) {
   return `https://graph.facebook.com/${(s.meta_api_version || "v27.0").trim()}`;
 }
 
+// Look up an existing template id by name (any status), so we can EDIT it
+// instead of trying to create a duplicate (Meta rejects a repeated name).
+async function findTemplateId(s: Record<string, string>, name: string): Promise<string | null> {
+  const r = await fetch(
+    `${graphBase(s)}/${s.meta_waba_id}/message_templates?fields=name,id,status&limit=200`,
+    { headers: { Authorization: `Bearer ${s.meta_token}` } },
+  );
+  const d = await r.json().catch(() => ({}));
+  const hit = Array.isArray(d.data) ? d.data.find((x: any) => x.name === name) : null;
+  return hit?.id || null;
+}
+
 async function registerTemplate(s: Record<string, string>, t: Tpl) {
-  const url = `${graphBase(s)}/${s.meta_waba_id}/message_templates`;
-  const payload = {
-    name: t.name,
-    language: "he",
-    category: t.category,
-    components: [{ type: "BODY", text: t.body, example: { body_text: [t.example] } }],
-  };
-  const r = await fetch(url, {
+  const components = [{ type: "BODY", text: t.body, example: { body_text: [t.example] } }];
+  const existingId = await findTemplateId(s, t.name);
+
+  if (existingId) {
+    // Edit in place: name/language/category are fixed on an approved template —
+    // Meta rejects a category change — so send ONLY components. An approved
+    // template re-enters review after an edit.
+    const r = await fetch(`${graphBase(s)}/${existingId}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${s.meta_token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ components }),
+    });
+    const data = await r.json().catch(() => ({}));
+    return { name: t.name, mode: "edit", id: existingId, status: r.status, ok: r.ok, data };
+  }
+
+  const r = await fetch(`${graphBase(s)}/${s.meta_waba_id}/message_templates`, {
     method: "POST",
     headers: { Authorization: `Bearer ${s.meta_token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ name: t.name, language: "he", category: t.category, components }),
   });
   const data = await r.json().catch(() => ({}));
-  return { name: t.name, status: r.status, ok: r.ok, data };
+  return { name: t.name, mode: "create", status: r.status, ok: r.ok, data };
 }
 
 Deno.serve(async (req) => {
@@ -155,8 +181,12 @@ Deno.serve(async (req) => {
 
   if (action === "sync-templates") {
     if (!s.meta_token || !s.meta_waba_id) return json({ error: "token/waba not configured" }, 400);
+    // Optional { only: ["flight_offer", ...] } to edit a subset — avoids
+    // re-submitting unchanged templates (Meta caps edits per template).
+    const only: string[] = Array.isArray(body.only) ? body.only : [];
+    const list = only.length ? TEMPLATES.filter((t) => only.includes(t.name)) : TEMPLATES;
     const results = [];
-    for (const t of TEMPLATES) results.push(await registerTemplate(s, t));
+    for (const t of list) results.push(await registerTemplate(s, t));
     return json({ ok: true, results });
   }
 

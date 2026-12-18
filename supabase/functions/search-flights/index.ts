@@ -175,17 +175,9 @@ async function sendTeaserWithPayment(sb: any, settings: any, request: any, tease
   if (paymentUrl) {
     sendRes = await sendFlight(
       settings, { phone: request.whatsapp, email: request.email }, "offer",
-      {
-        name: request.name,
-        summary: request.notes || "הבקשה שלך",
-        // Flight price only (per-passenger, matching the email/teaser) — the
-        // service fee is NEVER added into the quoted price.
-        price:
-          (request.ai_response && request.ai_response.offer_price) ||
-          (request.cheapest_found != null ? `$${request.cheapest_found}` : "—"),
-        details: teaser,
-        payUrl: paymentUrl,
-      },
+      // The offer carries the SAME teaser as the email (days-of-week, nights,
+      // direct, price-per-passenger) — identical content on both channels.
+      { name: request.name, details: teaser, payUrl: paymentUrl },
     );
   } else {
     sendRes = { ok: false, error: "no payment link — offer not sent" };
