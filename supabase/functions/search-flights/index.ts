@@ -178,7 +178,11 @@ async function sendTeaserWithPayment(sb: any, settings: any, request: any, tease
       {
         name: request.name,
         summary: request.notes || "הבקשה שלך",
-        price: `₪${price}`,
+        // Flight price only (per-passenger, matching the email/teaser) — the
+        // service fee is NEVER added into the quoted price.
+        price:
+          (request.ai_response && request.ai_response.offer_price) ||
+          (request.cheapest_found != null ? `$${request.cheapest_found}` : "—"),
         details: teaser,
         payUrl: paymentUrl,
       },
@@ -1953,6 +1957,11 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
     ai_error: aiError || null,
     ai_tasks: aiTasks,
     ai_cheapest_usd: bestPrice,
+    // Short "starting from" price label for the WhatsApp offer template ({{3}}).
+    // Same flight price the teaser/email show — per-passenger USD, no service fee.
+    offer_price: hasOptions
+      ? `$${perPax(options[0].total, pax)} לנוסע`
+      : (cheapest != null ? `$${cheapest}` : ""),
     ai_options: options,
     admin_summary: `${auto ? "🔎 *בקשה אוטומטית*" : "👑 *בקשת VIP*"}\n\n${vipNotes}`,
     customer_teaser: teaser,
