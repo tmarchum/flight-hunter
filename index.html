@@ -1145,29 +1145,32 @@ const Admin = ({go}) => {
           <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>המחיר למסלול "טיפול אישי". מוזרם אוטומטית לדף הבית, לטופס ולחיוב ב-SUMIT.</p>
         </div>
 
-        {/* Response-time expectations shown to the customer */}
-        <h3 style={{fontSize:18,fontWeight:700,margin:'0 0 12px'}}>⏱️ זמני מענה ללקוח</h3>
+        {/* Delivery timing — WHEN messages are actually sent (minutes) */}
+        <h3 style={{fontSize:18,fontWeight:700,margin:'0 0 4px'}}>⏱️ זמני שליחת התשובות</h3>
+        <p style={{fontSize:12,color:'#6b7280',margin:'0 0 12px'}}>בדקות — הזמן שבו ההודעה נשלחת בפועל ללקוח. השליחה רצה כל 15 דק', כך שזה "עד" הזמן שהוגדר.</p>
         <div className="card" style={{padding:16,marginBottom:12}}>
-          <span style={{fontWeight:700,fontSize:14}}>זמן עד קבלת ההצעה (טיפול אישי)</span>
-          <input
-            value={settings.eta_offer||''}
-            onChange={e=>setSettings(s=>({...s,eta_offer:e.target.value}))}
-            onBlur={e=>saveSetting('eta_offer',e.target.value)}
-            placeholder="למשל: תוך 24 שעות"
-            style={{fontSize:13,marginTop:8}}
-          />
-          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>מרגע שליחת הבקשה ועד שליחת ההצעה שמצאנו. מוצג ללקוח במסך האישור.</p>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
+            <span style={{fontWeight:700,fontSize:14}}>🔎 חיפוש אוטומטי — עד שליחת ההצעה</span>
+            <span style={{color:'#6b7280',fontSize:12}}>{settings.delay_auto_min||'60'} דק'</span>
+          </div>
+          <input type="number" value={settings.delay_auto_min||''} onChange={e=>setSettings(s=>({...s,delay_auto_min:e.target.value}))} onBlur={e=>saveSetting('delay_auto_min',e.target.value)} placeholder="60" style={{fontSize:13}}/>
+          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>מרגע הבקשה ועד שההצעה (או "לא נמצא") נשלחת. 60 = שעה.</p>
+        </div>
+        <div className="card" style={{padding:16,marginBottom:12}}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
+            <span style={{fontWeight:700,fontSize:14}}>👑 טיפול אישי — שליחה אוטומטית אם לא טופל</span>
+            <span style={{color:'#6b7280',fontSize:12}}>{settings.delay_personal_min||'1440'} דק'</span>
+          </div>
+          <input type="number" value={settings.delay_personal_min||''} onChange={e=>setSettings(s=>({...s,delay_personal_min:e.target.value}))} onBlur={e=>saveSetting('delay_personal_min',e.target.value)} placeholder="1440" style={{fontSize:13}}/>
+          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>אם לא אישרת ידנית בזמן הזה — המערכת שולחת את ההצעה לבד. 1440 = 24 שעות.</p>
         </div>
         <div className="card" style={{padding:16,marginBottom:24}}>
-          <span style={{fontWeight:700,fontSize:14}}>זמן עד הפרטים המלאים (אחרי תשלום)</span>
-          <input
-            value={settings.eta_full||''}
-            onChange={e=>setSettings(s=>({...s,eta_full:e.target.value}))}
-            onBlur={e=>saveSetting('eta_full',e.target.value)}
-            placeholder="למשל: תוך שעה"
-            style={{fontSize:13,marginTop:8}}
-          />
-          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>מרגע התשלום ועד שליחת התשובה הסופית המפורטת. מוצג ללקוח במסך האישור.</p>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
+            <span style={{fontWeight:700,fontSize:14}}>💳 אחרי תשלום — עד שליחת הפרטים המלאים</span>
+            <span style={{color:'#6b7280',fontSize:12}}>{settings.delay_full_min||'60'} דק'</span>
+          </div>
+          <input type="number" value={settings.delay_full_min||''} onChange={e=>setSettings(s=>({...s,delay_full_min:e.target.value}))} onBlur={e=>saveSetting('delay_full_min',e.target.value)} placeholder="60" style={{fontSize:13}}/>
+          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>מרגע התשלום ועד שליחת הפרטים המלאים. 0 = מיידי.</p>
         </div>
 
         {/* Public contact for dissatisfied customers */}
@@ -1801,12 +1804,6 @@ const IntakeForm = ({go, initialMode='auto', price='249', vipPrice='299', etaOff
             ? 'הסוכן החכם מתחיל לחפש עכשיו. ברגע שנמצא משהו טוב — נעדכן אותך במייל עם מה שמצאנו.'
             : 'תומר יבדוק את הבקשה באופן אישי ויחזור אליך במייל בהקדם.'}
         </p>
-        {(etaOffer || etaFull) && (
-          <div style={{background:'#13131a',border:'1px solid #1e2636',borderRadius:12,padding:'14px 16px',marginBottom:20,textAlign:'right'}}>
-            {etaOffer && <div style={{fontSize:13.5,color:'#cbd5e1',marginBottom:etaFull?8:0}}>⏱️ נחזור אליך עם הצעה <b style={{color:'#e5e7eb'}}>{etaOffer}</b>.</div>}
-            {etaFull && <div style={{fontSize:13.5,color:'#cbd5e1'}}>✅ לאחר התשלום — הפרטים המלאים מגיעים <b style={{color:'#e5e7eb'}}>{etaFull}</b>.</div>}
-          </div>
-        )}
         <button className="btn btn-p" onClick={()=>go('home')}>חזור לדף הבית</button>
         {contactEmail && (
           <p style={{fontSize:12.5,color:'#6b7280',marginTop:16}}>

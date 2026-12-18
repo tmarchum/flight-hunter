@@ -1443,7 +1443,7 @@ function buildDirectionSummary(deduped: FlightResult[], dirLabel: string, fromIa
 // =============================================================
 
 async function handleSweep(sb: any, settings: any): Promise<Response> {
-  const results = { recovered: 0, expired: 0, reminded: 0 };
+  const results = { recovered: 0, expired: 0, reminded: 0, delivered: 0, vip_auto: 0, full_sent: 0 };
   const today = new Date().toISOString().slice(0, 10);
 
   // 1. Recover stuck "searching" rows older than 10 minutes
@@ -1518,6 +1518,83 @@ async function handleSweep(sb: any, settings: any): Promise<Response> {
         .in("id", toRemind.map((r: any) => r.id));
       results.reminded = toRemind.length;
       logInfo("sweep.reminded", { count: toRemind.length });
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+
+  // 4. Deliver scheduled AUTO messages whose hold time (offer_send_at) elapsed.
+  //    kind='offer' → teaser + fresh payment link; kind='notfound' → no charge.
+  const { data: dueAuto } = await sb.from("requests")
+    .select("*").eq("status", "scheduled").not("offer_send_at", "is", null)
+    .lte("offer_send_at", nowIso).limit(20);
+  for (const r of (dueAuto || [])) {
+    const kind = (r.ai_response && r.ai_response.scheduled_kind) || "offer";
+    try {
+      if (kind === "notfound") {
+        await sendFlight(settings, { phone: r.whatsapp, email: r.email }, "notfound",
+          { name: r.name, summary: r.notes || "" });
+        await sb.from("requests").update({ status: "not_found", sent_at: nowIso }).eq("id", r.id);
+        if (settings.admin_email) await sendNotice(settings, settings.admin_email,
+          "🔎 בקשה אוטומטית — ללא תוצאות (אין חיוב)",
+          `🔎 *ללא תוצאות (אין חיוב)*\n👤 ${r.name} (${r.whatsapp})\n📝 ${r.notes || ""}\n📋 ${r.id}\n_צייד טיסות ✈️_`);
+      } else {
+        // sendTeaserWithPayment builds the fresh payment link and flips the row
+        // to awaiting_payment (or paid, in test mode).
+        await sendTeaserWithPayment(sb, settings, r, (r.ai_response && r.ai_response.customer_teaser) || "מצאנו עבורך הצעה מתאימה.");
+        if (settings.admin_email) await sendNotice(settings, settings.admin_email,
+          "🔎 בקשה אוטומטית — הצעה נשלחה ללקוח",
+          `🔎 *טיזר+תשלום נשלחו ללקוח*\n👤 ${r.name} (${r.whatsapp})\n💵 מ-$${r.cheapest_found}\n📋 ${r.id}\n_צייד טיסות ✈️_`);
+      }
+      results.delivered += 1;
+    } catch (e) {
+      logError("sweep.deliver_auto", e, { request_id: r.id });
+    }
+  }
+
+  // 5. VIP fallback: the SLA elapsed and Tomer hasn't acted → auto-send the
+  //    stored offer (or a no-charge "not found" if nothing was found).
+  const { data: dueVip } = await sb.from("requests")
+    .select("*").eq("type", "vip").eq("status", "found").not("offer_send_at", "is", null)
+    .lte("offer_send_at", nowIso).limit(10);
+  for (const r of (dueVip || [])) {
+    try {
+      if (r.cheapest_found == null) {
+        await sendFlight(settings, { phone: r.whatsapp, email: r.email }, "notfound",
+          { name: r.name, summary: r.notes || "" });
+        await sb.from("requests").update({ status: "not_found", sent_at: nowIso, admin_notes: "VIP SLA elapsed — no offer found" }).eq("id", r.id);
+      } else {
+        await sendTeaserWithPayment(sb, settings, r, (r.ai_response && r.ai_response.customer_teaser) || "סוכן אישי בדק את הבקשה שלך ואישר אותה.");
+        if (settings.admin_email) await sendNotice(settings, settings.admin_email,
+          "👑 VIP — נשלח אוטומטית אחרי ה-SLA",
+          `👑 *VIP: לא טופל ידנית בזמן — נשלחה הצעה אוטומטית ללקוח*\n👤 ${r.name} (${r.whatsapp})\n💵 מ-$${r.cheapest_found}\n📋 ${r.id}\n_צייד טיסות ✈️_`);
+      }
+      results.vip_auto += 1;
+    } catch (e) {
+      logError("sweep.vip_auto", e, { request_id: r.id });
+    }
+  }
+
+  // 6. Deliver full details held post-payment (full_send_at elapsed).
+  const { data: dueFull } = await sb.from("requests")
+    .select("*").eq("status", "paid").not("full_send_at", "is", null)
+    .lte("full_send_at", nowIso).limit(20);
+  for (const r of (dueFull || [])) {
+    try {
+      const full = (r.ai_response && r.ai_response.customer_full) || "הפרטים המלאים יישלחו אליך בנפרד בהקדם.";
+      const sres = await sendFlight(settings, { phone: r.whatsapp, email: r.email }, "full",
+        { name: r.name, details: full });
+      if (sres.ok) {
+        await sb.from("requests").update({ status: "sent", sent_at: nowIso }).eq("id", r.id);
+        if (settings.admin_email) await sendNotice(settings, settings.admin_email,
+          "✅ פרטים מלאים נשלחו ללקוח",
+          `✅ *הפרטים המלאים נשלחו*\n👤 ${r.name} (${r.whatsapp})\n📋 ${r.id}\n_צייד טיסות ✈️_`);
+        results.full_sent += 1;
+      } else {
+        logError("sweep.full_send", sres.error, { request_id: r.id });
+      }
+    } catch (e) {
+      logError("sweep.full_send", e, { request_id: r.id });
     }
   }
 
@@ -1877,49 +1954,40 @@ async function handleVip(sb: any, settings: any, request: any, opts: { auto?: bo
     results: [],
   };
 
-  // ===== AUTO path: no human. Charge only if something was found. =====
+  // ===== AUTO path: no human. The search ran now, but the OFFER (or the
+  // "not found" message) is HELD and delivered only after delay_auto_min.
+  // The sweep (every 15 min) dispatches it when offer_send_at has passed. =====
   if (auto) {
+    const autoDelay = Math.max(0, parseInt(settings.delay_auto_min || "60"));
+    const offerSendAt = new Date(Date.now() + autoDelay * 60_000).toISOString();
     if (bestPrice == null) {
       await sb.from("requests").update({
-        status: "not_found",
+        status: "scheduled",
         cheapest_found: null,
+        offer_send_at: offerSendAt,
         admin_notes: aiError ? `AI error: ${aiError}` : null,
-        ai_response: aiResponse,
+        ai_response: { ...aiResponse, scheduled_kind: "notfound" },
       }).eq("id", request.id);
-      const noneMsg =
-        `שלום ${request.name} 👋\n\n` +
-        `לא מצאנו כרגע הצעה מתאימה לבקשה שלך — ולכן *אין חיוב*.\n` +
-        `אפשר לנסות שוב עם תאריכים גמישים יותר, או לבחור "טיפול אישי" ונטפל בזה ידנית.\n\n_צייד טיסות ✈️_`;
-      await sendFlight(settings, { phone: request.whatsapp, email: request.email }, "notfound",
-        { name: request.name, summary: vipNotes });
-      if (settings.admin_email) {
-        await sendNotice(settings, settings.admin_email, "🔎 בקשה אוטומטית — ללא תוצאות (אין חיוב)",
-          `🔎 *בקשה אוטומטית — ללא תוצאות (אין חיוב)*\n👤 ${request.name} (${request.whatsapp})\n📝 ${vipNotes}\n📋 ${request.id}\n_צייד טיסות ✈️_`);
-      }
-      return jsonResponse({ success: true, status: "not_found", type: "auto", ai_source: source });
+      return jsonResponse({ success: true, status: "scheduled", scheduled_kind: "notfound", send_at: offerSendAt, type: "auto", ai_source: source });
     }
-
     await sb.from("requests").update({
-      status: "found",
+      status: "scheduled",
       cheapest_found: bestPrice,
+      offer_send_at: offerSendAt,
       admin_notes: aiError ? `AI error: ${aiError}` : null,
-      ai_response: aiResponse,
+      ai_response: { ...aiResponse, scheduled_kind: "offer" },
     }).eq("id", request.id);
-
-    // Teaser + payment link straight to the customer — no admin approval step.
-    await sendTeaserWithPayment(sb, settings, request, teaser);
-
-    if (settings.admin_email) {
-      await sendNotice(settings, settings.admin_email, "🔎 בקשה אוטומטית — הצעה נשלחה ללקוח",
-        `🔎 *בקשה אוטומטית — טיזר+תשלום נשלחו ללקוח*\n👤 ${request.name} (${request.whatsapp})\n💵 מ-$${bestPrice}\n📋 ${request.id}\n_צייד טיסות ✈️_`);
-    }
-    return jsonResponse({ success: true, status: "awaiting_payment", type: "auto", ai_source: source });
+    return jsonResponse({ success: true, status: "scheduled", scheduled_kind: "offer", send_at: offerSendAt, type: "auto", ai_source: source });
   }
 
-  // ===== PERSONAL (VIP) path: existing behavior — ack + admin approval link. =====
+  // ===== PERSONAL (VIP) path: Tomer reviews + approves (channel-aware send).
+  // If he doesn't act within delay_personal_min, the sweep auto-sends the
+  // stored offer so the customer still gets an answer within the SLA. =====
+  const personalDelay = Math.max(0, parseInt(settings.delay_personal_min || "1440"));
   await sb.from("requests").update({
     status: "found",
     cheapest_found: bestPrice,
+    offer_send_at: new Date(Date.now() + personalDelay * 60_000).toISOString(),
     admin_notes: aiError ? `AI error: ${aiError}` : null,
     ai_response: aiResponse,
   }).eq("id", request.id);

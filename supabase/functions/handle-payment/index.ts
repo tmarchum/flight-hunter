@@ -194,8 +194,25 @@ serve(async (req) => {
       await sb.from("requests").update({ amount_paid: amountPaid }).eq("id", requestId);
     }
 
-    // ---- Send full details on the active channel (email now, Meta when live) ----
-    if (metaReady(settings) || settings.resend_api_key) {
+    // ---- Hold the full details for delay_full_min, then let the sweep send ----
+    // The customer still gets the success page immediately; the detailed message
+    // is delivered by the search-flights sweep once full_send_at has passed.
+    const fullDelayMin = parseInt(settings.delay_full_min || "60");
+    const deferFull = fullDelayMin > 0 && request.status !== "sent";
+
+    if (deferFull) {
+      if (!request.full_send_at) {
+        await sb.from("requests").update({
+          full_send_at: new Date(Date.now() + fullDelayMin * 60_000).toISOString(),
+        }).eq("id", requestId);
+        if (settings.admin_email) {
+          await sendNotice(settings, settings.admin_email, "💳 תשלום התקבל — הפרטים יישלחו בהשהיה",
+            `💳 *תשלום התקבל!*\n👤 ${request.name} (${request.whatsapp})\n💰 ₪${amountPaid}\n📋 בקשה: ${requestId.slice(0, 8)}\n\n` +
+            `⏳ הפרטים המלאים יישלחו ללקוח בעוד כ-${fullDelayMin} דק'.\n_צייד טיסות ✈️_`);
+        }
+      }
+    // ---- OR send full details immediately (delay_full_min = 0) ----
+    } else if (metaReady(settings) || settings.resend_api_key) {
       const aiResp = request.ai_response || {};
       const customerFull = aiResp.customer_full || "";
 
