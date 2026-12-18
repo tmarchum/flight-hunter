@@ -416,11 +416,13 @@ export function flightEmail(
 }
 
 /**
- * Send a customer funnel message on the active channel.
- *   channel = "whatsapp"  → Meta Cloud template (only when templates are approved)
- *   channel = "email"     → branded Resend email (the default bridge channel)
- * If WhatsApp is selected but the send fails and an email is on file, the email
- * is used as a safety net so the customer still gets the message.
+ * Send a customer funnel message on the active channel — EXCLUSIVELY.
+ *   channel = "whatsapp"  → Meta Cloud template only
+ *   channel = "email"     → branded Resend email only
+ * There is NO cross-channel fallback: an offer never goes out on both. If the
+ * selected channel fails (e.g. a template still pending review), the send fails
+ * and the caller decides whether to retry — it is never silently re-sent on the
+ * other channel.
  */
 export async function sendFlight(
   settings: MetaSettings & EmailSettings & { channel?: string },
@@ -430,29 +432,19 @@ export async function sendFlight(
 ): Promise<{ ok: boolean; error?: string; via: "whatsapp" | "email" }> {
   const channel = (settings.channel || "email").toLowerCase();
 
-  if (channel === "whatsapp" && metaReady(settings) && contact.phone) {
+  if (channel === "whatsapp") {
+    if (!metaReady(settings)) return { ok: false, error: "whatsapp channel not configured", via: "whatsapp" };
+    if (!contact.phone) return { ok: false, error: "no phone on file", via: "whatsapp" };
     const { template, components } = flightTemplate(kind, vars);
     const r = await sendViaMeta(settings, contact.phone, { template, components });
-    if (r.ok) return { ok: true, via: "whatsapp" };
-    if (contact.email) {
-      const { subject, html } = flightEmail(kind, vars);
-      const e = await sendEmail(settings, contact.email, subject, html);
-      return {
-        ok: e.ok,
-        error: e.ok ? undefined : `whatsapp failed (${r.error}); email failed (${e.error})`,
-        via: "email",
-      };
-    }
-    return { ok: false, error: r.error, via: "whatsapp" };
+    return { ok: r.ok, error: r.ok ? undefined : r.error, via: "whatsapp" };
   }
 
-  // Default: email channel.
-  if (contact.email) {
-    const { subject, html } = flightEmail(kind, vars);
-    const e = await sendEmail(settings, contact.email, subject, html);
-    return { ok: e.ok, error: e.error, via: "email" };
-  }
-  return { ok: false, error: "no email on file (and whatsapp channel unavailable)", via: "email" };
+  // Email channel (exclusive).
+  if (!contact.email) return { ok: false, error: "no email on file", via: "email" };
+  const { subject, html } = flightEmail(kind, vars);
+  const e = await sendEmail(settings, contact.email, subject, html);
+  return { ok: e.ok, error: e.error, via: "email" };
 }
 
 /** Send a freeform branded notice email — used for admin alerts and legacy paths. */
