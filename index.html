@@ -465,7 +465,7 @@ const fmtDate = d => d ? new Date(d).toLocaleDateString('he-IL') : '—';
 const fmtDateTime = d => d ? new Date(d).toLocaleString('he-IL') : '—';
 
 // ============ LANDING PAGE ============
-const Landing = ({go, openIntake, price='249', vipPrice='299'}) => (
+const Landing = ({go, openIntake, price='249', vipPrice='299', contactEmail=''}) => (
   <div className="hero-bg" style={{minHeight:'100vh'}}>
     {/* NAV */}
     <nav style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'18px 28px',position:'relative',zIndex:10}}>
@@ -589,6 +589,19 @@ const Landing = ({go, openIntake, price='249', vipPrice='299'}) => (
         ))}
       </div>
     </div>
+
+    {/* CONTACT */}
+    {contactEmail && (
+      <div style={{maxWidth:800,margin:'0 auto',padding:'0 16px 48px',textAlign:'center'}}>
+        <div className="card" style={{padding:'22px 20px'}}>
+          <div style={{fontSize:16,fontWeight:800,marginBottom:6}}>📞 צריכים אותנו? דברו איתנו</div>
+          <p style={{fontSize:13.5,color:'#9ca3af',lineHeight:1.6,margin:'0 0 12px'}}>
+            שאלה, בקשה מיוחדת, או שלא הייתם מרוצים מהתשובה שקיבלתם? כתבו לנו ונחזור אליכם.
+          </p>
+          <a href={`mailto:${contactEmail}`} style={{display:'inline-block',background:'#1e2636',color:'#60a5fa',textDecoration:'none',fontWeight:700,fontSize:14,padding:'10px 22px',borderRadius:10,border:'1px solid #2a3344'}} dir="ltr">✉️ {contactEmail}</a>
+        </div>
+      </div>
+    )}
 
     {/* FOOTER */}
     <div style={{textAlign:'center',padding:'28px 0',fontSize:12,color:'#374151',borderTop:'1px solid #1e1e2e'}}>
@@ -1099,21 +1112,77 @@ const Admin = ({go}) => {
       <div style={{maxWidth:600,margin:'32px auto',padding:'0 16px'}}>
         <h2 style={{fontSize:24,fontWeight:900,marginBottom:24}}>⚙️ הגדרות</h2>
 
-        {/* Service Price */}
+        {/* Prices — both feed the whole site + the SUMIT charge automatically */}
+        <h3 style={{fontSize:18,fontWeight:700,margin:'0 0 12px'}}>💰 מחירי השירות (₪)</h3>
         <div className="card" style={{padding:16,marginBottom:12,border:'1px solid #f5a62340'}}>
           <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
-            <span style={{fontWeight:700,fontSize:14}}>💰 מחיר שירות (₪)</span>
-            <span style={{color:'#f5a623',fontSize:13,fontWeight:700}}>₪{settings.service_price||'249'}</span>
+            <span style={{fontWeight:700,fontSize:14}}>🔎 מחיר חיפוש אוטומטי</span>
+            <span style={{color:'#f5a623',fontSize:13,fontWeight:700}}>₪{settings.service_price||'149'}</span>
           </div>
           <input
             type="number"
-            value={settings.service_price||'249'}
+            value={settings.service_price||''}
             onChange={e=>setSettings(s=>({...s,service_price:e.target.value}))}
             onBlur={e=>saveSetting('service_price',e.target.value)}
-            placeholder="249"
+            placeholder="149"
             style={{fontSize:13}}
           />
-          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>הסכום שמוצג באתר ונשלח לתשלום ב-SUMIT</p>
+          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>המחיר למסלול "חיפוש אוטומטי". מוזרם אוטומטית לדף הבית, לטופס ולחיוב ב-SUMIT.</p>
+        </div>
+        <div className="card" style={{padding:16,marginBottom:24,border:'1px solid #f5a62340'}}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
+            <span style={{fontWeight:700,fontSize:14}}>👑 מחיר טיפול אישי</span>
+            <span style={{color:'#f5a623',fontSize:13,fontWeight:700}}>₪{settings.vip_price||'399'}</span>
+          </div>
+          <input
+            type="number"
+            value={settings.vip_price||''}
+            onChange={e=>setSettings(s=>({...s,vip_price:e.target.value}))}
+            onBlur={e=>saveSetting('vip_price',e.target.value)}
+            placeholder="399"
+            style={{fontSize:13}}
+          />
+          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>המחיר למסלול "טיפול אישי". מוזרם אוטומטית לדף הבית, לטופס ולחיוב ב-SUMIT.</p>
+        </div>
+
+        {/* Response-time expectations shown to the customer */}
+        <h3 style={{fontSize:18,fontWeight:700,margin:'0 0 12px'}}>⏱️ זמני מענה ללקוח</h3>
+        <div className="card" style={{padding:16,marginBottom:12}}>
+          <span style={{fontWeight:700,fontSize:14}}>זמן עד קבלת ההצעה (טיפול אישי)</span>
+          <input
+            value={settings.eta_offer||''}
+            onChange={e=>setSettings(s=>({...s,eta_offer:e.target.value}))}
+            onBlur={e=>saveSetting('eta_offer',e.target.value)}
+            placeholder="למשל: תוך 24 שעות"
+            style={{fontSize:13,marginTop:8}}
+          />
+          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>מרגע שליחת הבקשה ועד שליחת ההצעה שמצאנו. מוצג ללקוח במסך האישור.</p>
+        </div>
+        <div className="card" style={{padding:16,marginBottom:24}}>
+          <span style={{fontWeight:700,fontSize:14}}>זמן עד הפרטים המלאים (אחרי תשלום)</span>
+          <input
+            value={settings.eta_full||''}
+            onChange={e=>setSettings(s=>({...s,eta_full:e.target.value}))}
+            onBlur={e=>saveSetting('eta_full',e.target.value)}
+            placeholder="למשל: תוך שעה"
+            style={{fontSize:13,marginTop:8}}
+          />
+          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>מרגע התשלום ועד שליחת התשובה הסופית המפורטת. מוצג ללקוח במסך האישור.</p>
+        </div>
+
+        {/* Public contact for dissatisfied customers */}
+        <h3 style={{fontSize:18,fontWeight:700,margin:'0 0 12px'}}>📞 צור קשר (מוצג באתר)</h3>
+        <div className="card" style={{padding:16,marginBottom:24}}>
+          <span style={{fontWeight:700,fontSize:14}}>מייל ליצירת קשר</span>
+          <input
+            type="email" dir="ltr"
+            value={settings.contact_email||''}
+            onChange={e=>setSettings(s=>({...s,contact_email:e.target.value}))}
+            onBlur={e=>saveSetting('contact_email',e.target.value)}
+            placeholder="hello@flighthunter.co.il"
+            style={{fontSize:13,marginTop:8}}
+          />
+          <p style={{fontSize:11,color:'#6b7280',marginTop:4}}>מוצג באתר ובמסך האישור ("לא מרוצה מהתשובה? כתבו לנו"). אם ריק — אזור צור הקשר מוסתר.</p>
         </div>
 
         {/* Test Mode Toggle */}
@@ -1645,7 +1714,7 @@ const PaymentSuccess = ({go}) => {
 // customer); "אישי" => type='vip' (Tomer handles personally). Both: free text in notes,
 // then teaser → charge → full via the existing requests/SUMIT/handle-payment machinery.
 // WhatsApp is only the comms medium (Meta/אות). Nothing publishes flight details pre-payment.
-const IntakeForm = ({go, initialMode='auto', price='249', vipPrice='299'}) => {
+const IntakeForm = ({go, initialMode='auto', price='249', vipPrice='299', etaOffer='', etaFull='', contactEmail=''}) => {
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
   const [mode, setMode] = useState(initialMode); // 'auto' | 'personal'
@@ -1727,12 +1796,23 @@ const IntakeForm = ({go, initialMode='auto', price='249', vipPrice='299'}) => {
       <div className="card fade-in" style={{maxWidth:460,padding:40,textAlign:'center'}}>
         <div style={{fontSize:56,marginBottom:12}}>{mode==='auto'?'🔎':'👑'}</div>
         <h1 style={{fontSize:24,fontWeight:900,marginBottom:10}}>הבקשה נקלטה!</h1>
-        <p style={{color:'#9ca3af',marginBottom:24}}>
+        <p style={{color:'#9ca3af',marginBottom:18}}>
           {mode==='auto'
             ? 'הסוכן החכם מתחיל לחפש עכשיו. ברגע שנמצא משהו טוב — נעדכן אותך במייל עם מה שמצאנו.'
             : 'תומר יבדוק את הבקשה באופן אישי ויחזור אליך במייל בהקדם.'}
         </p>
+        {(etaOffer || etaFull) && (
+          <div style={{background:'#13131a',border:'1px solid #1e2636',borderRadius:12,padding:'14px 16px',marginBottom:20,textAlign:'right'}}>
+            {etaOffer && <div style={{fontSize:13.5,color:'#cbd5e1',marginBottom:etaFull?8:0}}>⏱️ נחזור אליך עם הצעה <b style={{color:'#e5e7eb'}}>{etaOffer}</b>.</div>}
+            {etaFull && <div style={{fontSize:13.5,color:'#cbd5e1'}}>✅ לאחר התשלום — הפרטים המלאים מגיעים <b style={{color:'#e5e7eb'}}>{etaFull}</b>.</div>}
+          </div>
+        )}
         <button className="btn btn-p" onClick={()=>go('home')}>חזור לדף הבית</button>
+        {contactEmail && (
+          <p style={{fontSize:12.5,color:'#6b7280',marginTop:16}}>
+            שאלה או לא מרוצה מהתשובה? <a href={`mailto:${contactEmail}`} style={{color:'#60a5fa'}} dir="ltr">{contactEmail}</a>
+          </p>
+        )}
       </div>
     </div>
   );
@@ -1819,9 +1899,12 @@ const App = () => {
   const priceReady = globalSettings.service_price != null;
   const price = priceReady ? globalSettings.service_price : '…';
   const vipPrice = priceReady ? (globalSettings.vip_price || '299') : '…';
+  const etaOffer = globalSettings.eta_offer || '';
+  const etaFull = globalSettings.eta_full || '';
+  const contactEmail = globalSettings.contact_email || '';
   const pages = {
-    home: <Landing go={setPage} openIntake={openIntake} price={price} vipPrice={vipPrice}/>,
-    intake: <IntakeForm go={setPage} initialMode={intakeMode} price={price} vipPrice={vipPrice}/>,
+    home: <Landing go={setPage} openIntake={openIntake} price={price} vipPrice={vipPrice} contactEmail={contactEmail}/>,
+    intake: <IntakeForm go={setPage} initialMode={intakeMode} price={price} vipPrice={vipPrice} etaOffer={etaOffer} etaFull={etaFull} contactEmail={contactEmail}/>,
     beat: <FlightForm type="beat" go={setPage} price={price}/>,
     research: <FlightForm type="research" go={setPage} price={price}/>,
     vip: <VipForm go={setPage} vipPrice={vipPrice}/>,
