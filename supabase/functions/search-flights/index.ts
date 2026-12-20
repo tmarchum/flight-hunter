@@ -73,41 +73,101 @@ async function createPaymentLink(
       ? `צייד טיסות — ${request.name}`
       : `${request.from_iata} > ${request.to_iata}`;
 
-    const resp = await fetchWithTimeout("https://api.sumit.co.il/billing/payments/beginredirect/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json; charset=utf-8" },
-      timeoutMs: 12_000,
-      body: JSON.stringify({
-        Credentials: {
-          CompanyID: parseInt(settings.sumit_company_id),
-          APIKey: settings.sumit_api_key,
-        },
-        Customer: {
-          Name: request.name,
-          Phone: normalizeIsraeliPhone(request.whatsapp),
-          EmailAddress: request.email || "",
-        },
-        Items: [{
-          Item: { Name: itemName, Price: price, Currency: "ILS" },
-          Quantity: 1,
-          UnitPrice: price,
-          Description: description,
-        }],
-        VATIncluded: true,
-        RedirectURL: `${SB_URL}/functions/v1/handle-payment?request_id=${request.id}`,
-        ExternalIdentifier: request.id,
-        MaximumPayments: 1,
-        SendUpdateByEmailAddress: request.email || "",
-        ExpirationHours: 48,
-      }),
+    const reqBody = JSON.stringify({
+      Credentials: {
+        CompanyID: parseInt(settings.sumit_company_id),
+        APIKey: settings.sumit_api_key,
+      },
+      Customer: {
+        Name: request.name,
+        Phone: normalizeIsraeliPhone(request.whatsapp),
+        EmailAddress: request.email || "",
+      },
+      Items: [{
+        Item: { Name: itemName, Price: price, Currency: "ILS" },
+        Quantity: 1,
+        UnitPrice: price,
+        Description: description,
+      }],
+      VATIncluded: true,
+      RedirectURL: `${SB_URL}/functions/v1/handle-payment?request_id=${request.id}`,
+      ExternalIdentifier: request.id,
+      MaximumPayments: 1,
+      SendUpdateByEmailAddress: request.email || "",
+      ExpirationHours: 48,
     });
-    const data = await resp.json();
-    const url = data.RedirectURL || data.Data?.RedirectURL || "";
-    if (!url) return { url: "", price, error: `sumit response missing url: ${JSON.stringify(data).slice(0, 200)}` };
-    return { url, price };
+
+    // SUMIT occasionally answers with an HTML error/maintenance page instead of
+    // JSON (observed 2026-12-20: "<!DOCTYPE ..." → JSON parse crash, offer lost).
+    // A single such hiccup must not silently drop the offer, so retry a few times,
+    // parse the body defensively (read as text first), and surface the real body
+    // snippet on failure instead of a bare SyntaxError.
+    let lastErr = "";
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 600 * attempt));
+      let resp: Response;
+      try {
+        resp = await fetchWithTimeout("https://api.sumit.co.il/billing/payments/beginredirect/", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json",
+          },
+          timeoutMs: 12_000,
+          body: reqBody,
+        });
+      } catch (e) {
+        lastErr = `network: ${String(e)}`;
+        continue; // transient network error — retry
+      }
+      const raw = await resp.text().catch(() => "");
+      let data: any = null;
+      try { data = JSON.parse(raw); } catch { /* not JSON (e.g. an HTML page) */ }
+      if (!data) {
+        lastErr = `sumit non-JSON ${resp.status}: ${raw.replace(/\s+/g, " ").trim().slice(0, 160)}`;
+        continue; // HTML/garbage body — transient, retry
+      }
+      if (data.Status && data.Status !== 0) {
+        // Business error (bad credentials, rejected item…) — not retryable.
+        return { url: "", price, error: `sumit status ${data.Status}: ${data.UserErrorMessage || "unknown"}` };
+      }
+      const url = data.RedirectURL || data.Data?.RedirectURL || "";
+      if (!url) {
+        lastErr = `sumit response missing url: ${JSON.stringify(data).slice(0, 160)}`;
+        continue; // unexpected shape — retry
+      }
+      return { url, price };
+    }
+    logError("sumit.create", lastErr, { request_id: request.id });
+    return { url: "", price, error: lastErr || "sumit: exhausted retries" };
   } catch (e) {
     logError("sumit.create", e, { request_id: request.id });
     return { url: "", price, error: String(e) };
+  }
+}
+
+// =============================================================
+// Cloudflare Turnstile — anti-bot verification (optional)
+// =============================================================
+
+/** Verify a Turnstile token server-side. Returns true only on a valid solve. */
+async function verifyTurnstile(secret: string, token: string, ip?: string): Promise<boolean> {
+  if (!token) return false;
+  try {
+    const form = new URLSearchParams();
+    form.set("secret", secret);
+    form.set("response", token);
+    if (ip) form.set("remoteip", ip);
+    const r = await fetchWithTimeout("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      timeoutMs: 8_000,
+      body: form.toString(),
+    });
+    const data = await r.json().catch(() => ({}));
+    return data?.success === true;
+  } catch {
+    return false;
   }
 }
 
@@ -182,13 +242,45 @@ async function sendTeaserWithPayment(sb: any, settings: any, request: any, tease
   } else {
     sendRes = { ok: false, error: "no payment link — offer not sent" };
   }
-  if (!sendRes.ok) logError("teaser.send", sendRes.error, { request_id: request.id });
+  if (sendRes.ok) {
+    // Offer genuinely delivered — now it's legitimately awaiting payment.
+    await sb.from("requests").update({
+      status: "awaiting_payment",
+      sent_at: new Date().toISOString(),
+      admin_notes: null,
+    }).eq("id", request.id);
+    return;
+  }
 
-  await sb.from("requests").update({
-    status: "awaiting_payment",
-    sent_at: new Date().toISOString(),
-    admin_notes: payErr ? `payment link error: ${payErr}` : null,
-  }).eq("id", request.id);
+  // Send FAILED (no payment link, or the channel rejected the message). Do NOT
+  // pretend it was sent — that strands the customer with nothing while the row
+  // reads "awaiting_payment". Keep it recoverable instead.
+  const errMsg = payErr ? `payment link: ${payErr}` : (sendRes.error || "offer send failed");
+  logError("teaser.send", errMsg, { request_id: request.id });
+  const attempts = (((request.ai_response && request.ai_response.send_attempts) as number) || 0) + 1;
+  const nextAi = { ...(request.ai_response || {}), send_attempts: attempts };
+  if (request.type === "auto" && attempts < 4) {
+    // Auto requests can safely be rescheduled for the next sweep to retry.
+    await sb.from("requests").update({
+      status: "scheduled",
+      offer_send_at: new Date(Date.now() + 3 * 60_000).toISOString(),
+      sent_at: null,
+      ai_response: nextAi,
+      admin_notes: `offer send failed (attempt ${attempts}/3, retrying): ${errMsg}`,
+    }).eq("id", request.id);
+  } else {
+    // Give up after the cap (or for non-auto, to avoid cross-type re-dispatch
+    // loops): park for manual follow-up and alert the admin.
+    await sb.from("requests").update({
+      status: "send_failed",
+      sent_at: null,
+      ai_response: nextAi,
+      admin_notes: `offer not sent — needs manual follow-up: ${errMsg}`,
+    }).eq("id", request.id);
+    if (settings.admin_email) await sendNotice(settings, settings.admin_email,
+      "⚠️ צייד טיסות — ההצעה לא נשלחה ללקוח (נדרש טיפול)",
+      `⚠️ *ההצעה לא נשלחה*\n👤 ${request.name} (${request.whatsapp})\n💵 מ-$${request.cheapest_found ?? "?"}\n📋 ${request.id}\n❌ ${errMsg}\n_צייד טיסות ✈️_`);
+  }
 }
 
 // =============================================================
@@ -2077,6 +2169,24 @@ serve(async (req) => {
       return jsonResponse({ error: "already processed", status: request.status }, 409);
     }
 
+    // Client IP (behind Supabase's proxy). Sanitize hard — the leftmost
+    // x-forwarded-for value can be attacker-supplied, and it's used in filters.
+    const rawIp = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim()
+      || req.headers.get("x-real-ip") || "";
+    const clientIp = rawIp.replace(/[^0-9a-fA-F:.]/g, "").slice(0, 45);
+
+    // Anti-bot: Cloudflare Turnstile. Dormant until `turnstile_secret` is set,
+    // so existing clients keep working until the widget starts sending a token.
+    if (settings.turnstile_secret) {
+      const okBot = await verifyTurnstile(settings.turnstile_secret, body.cf_token || "", clientIp);
+      if (!okBot) {
+        await sb.from("requests").update({
+          status: "failed", admin_notes: "turnstile verification failed", client_ip: clientIp,
+        }).eq("id", requestId);
+        return jsonResponse({ error: "verification failed" }, 403);
+      }
+    }
+
     // Basic anti-abuse: max 3 requests per phone per 10 minutes. Protects
     // API credits and prevents WhatsApp spam-by-proxy to arbitrary numbers.
     const tenMinAgo = new Date(Date.now() - 10 * 60_000).toISOString();
@@ -2092,6 +2202,72 @@ serve(async (req) => {
       return jsonResponse({ error: "rate limited" }, 429);
     }
 
+    // Per-IP throttle — catches phone-number rotation from one machine.
+    if (clientIp) {
+      const ipHour = parseInt(settings.rate_ip_hour || "5");
+      const ipDay = parseInt(settings.rate_ip_day || "20");
+      const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
+      const dayAgo = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+      const { count: ipHourCount } = await sb.from("requests")
+        .select("id", { count: "exact", head: true })
+        .eq("client_ip", clientIp).gt("created_at", hourAgo).neq("id", requestId);
+      const { count: ipDayCount } = await sb.from("requests")
+        .select("id", { count: "exact", head: true })
+        .eq("client_ip", clientIp).gt("created_at", dayAgo).neq("id", requestId);
+      if ((ipHourCount ?? 0) >= ipHour || (ipDayCount ?? 0) >= ipDay) {
+        await sb.from("requests").update({
+          status: "failed",
+          admin_notes: `rate limited: IP ${clientIp} (${ipHourCount}/h, ${ipDayCount}/d)`,
+          client_ip: clientIp,
+        }).eq("id", requestId);
+        return jsonResponse({ error: "rate limited" }, 429);
+      }
+    }
+
+    // Outstanding-unpaid guard — stop piling up free offers without ever paying.
+    // Counted by phone and by IP separately (no string-built OR filter — the IP
+    // is semi-trusted input). The larger of the two decides.
+    const maxOpen = parseInt(settings.max_unpaid_open || "2");
+    const openDayAgo = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+    const { count: openByPhone } = await sb.from("requests")
+      .select("id", { count: "exact", head: true })
+      .in("status", ["scheduled", "awaiting_payment"])
+      .gt("created_at", openDayAgo).eq("whatsapp", request.whatsapp).neq("id", requestId);
+    let openByIp = 0;
+    if (clientIp) {
+      const { count } = await sb.from("requests")
+        .select("id", { count: "exact", head: true })
+        .in("status", ["scheduled", "awaiting_payment"])
+        .gt("created_at", openDayAgo).eq("client_ip", clientIp).neq("id", requestId);
+      openByIp = count ?? 0;
+    }
+    const openCount = Math.max(openByPhone ?? 0, openByIp);
+    if (openCount >= maxOpen) {
+      await sb.from("requests").update({
+        status: "failed",
+        admin_notes: `blocked: ${openCount} unpaid open offers in 24h`,
+        client_ip: clientIp,
+      }).eq("id", requestId);
+      return jsonResponse({ error: "unpaid offer already open", open: openCount }, 429);
+    }
+
+    // Global daily cap — hard wallet protection regardless of identity.
+    const dailyCap = parseInt(settings.daily_search_cap || "150");
+    const todayStart = new Date(); todayStart.setUTCHours(0, 0, 0, 0);
+    const { count: todayCount } = await sb.from("requests")
+      .select("id", { count: "exact", head: true })
+      .gt("created_at", todayStart.toISOString())
+      .in("type", ["auto", "vip", "explore"])
+      .neq("status", "failed").neq("id", requestId);
+    if ((todayCount ?? 0) >= dailyCap) {
+      await sb.from("requests").update({
+        status: "failed",
+        admin_notes: `blocked: global daily cap ${dailyCap} reached`,
+        client_ip: clientIp,
+      }).eq("id", requestId);
+      return jsonResponse({ error: "daily cap reached" }, 429);
+    }
+
     // Validate
     const isVip = request.type === "vip";
     const isAuto = request.type === "auto";
@@ -2104,7 +2280,7 @@ serve(async (req) => {
       return jsonResponse({ error: validationErr }, 400);
     }
 
-    await sb.from("requests").update({ status: "searching" }).eq("id", requestId);
+    await sb.from("requests").update({ status: "searching", client_ip: clientIp }).eq("id", requestId);
 
     // Wrap remaining work so errors mark status=failed instead of leaving "searching" forever
     try {
