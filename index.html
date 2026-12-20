@@ -856,10 +856,12 @@ const Admin = ({go}) => {
   }, [adminTok]);
 
   useEffect(()=>{ if(authed) load(); },[authed,load]);
-  // Auto-refresh every 30 seconds
+  // Auto-refresh every 60 seconds, and only while the tab is visible — the
+  // shared Supabase project is memory-constrained, so a backgrounded admin
+  // panel must not keep polling rest/v1/requests.
   useEffect(()=>{
     if(!authed) return;
-    const iv = setInterval(load, 30000);
+    const iv = setInterval(()=>{ if(!document.hidden) load(); }, 60000);
     return ()=>clearInterval(iv);
   },[authed,load]);
 
